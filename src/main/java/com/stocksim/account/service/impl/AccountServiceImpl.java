@@ -138,7 +138,12 @@ public class AccountServiceImpl implements AccountService {
     @Transactional
     public void fee(Long userId, BigDecimal amount, String flowNo, String bizNo) {
         requirePositive(amount);
-        applyInternal(requireAccount(userId), 7, amount.negate(), BigDecimal.ZERO, 2, bizNo, flowNo, "手续费");
+        UserAccount account = requireAccount(userId);
+        // FUN-01：可用资金不足前置拒绝，避免落到 DB CHECK 成为确定性失败（记账事务整体回滚）
+        if (available(account).compareTo(amount) < 0) {
+            throw new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足扣收手续费");
+        }
+        applyInternal(account, 7, amount.negate(), BigDecimal.ZERO, 2, bizNo, flowNo, "手续费");
     }
 
     private FlowResponse applyMoney(Long userId, MoneyRequest request, boolean deposit) {

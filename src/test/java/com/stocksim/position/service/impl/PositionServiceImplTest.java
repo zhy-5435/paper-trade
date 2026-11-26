@@ -17,6 +17,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,6 +30,9 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class PositionServiceImplTest {
+
+    private static final LocalDate D1 = LocalDate.of(2026, 11, 17);
+    private static final LocalDate D2 = LocalDate.of(2026, 11, 18);
 
     @Mock
     private UserPositionMapper userPositionMapper;
@@ -58,19 +62,25 @@ class PositionServiceImplTest {
                 null, null, null, null, null, null, null, null);
     }
 
+    private QuoteResponse quote(String code, String latest, LocalDate tradeDate) {
+        return new QuoteResponse(code, tradeDate, null, null, new BigDecimal(latest),
+                null, null, null, null, null, null, null, null);
+    }
+
     @Test
     void 买入新建持仓_成本含费用加权() {
         when(userPositionMapper.selectOne(any())).thenReturn(null);
         when(userPositionMapper.insert(any(UserPosition.class))).thenReturn(1);
 
-        positionService.addOnBuy(3L, "600000", 100, new BigDecimal("980.00"), new BigDecimal("5.00"),
-                new BigDecimal("9.80"), "D1B1", "D1");
+        positionService.addOnBuy(3L, "600000", 100, LocalDate.of(2026, 11, 17),
+                new BigDecimal("980.00"), new BigDecimal("5.00"), new BigDecimal("9.80"), "D1B1", "D1");
 
         ArgumentCaptor<UserPosition> insertCaptor = ArgumentCaptor.forClass(UserPosition.class);
         verify(userPositionMapper).insert(insertCaptor.capture());
         UserPosition inserted = insertCaptor.getValue();
         assertThat(inserted.getTotalQty()).isEqualTo(100);
         assertThat(inserted.getTodayBuyQty()).isEqualTo(100);
+        assertThat(inserted.getTodayBuyDate()).isEqualTo(LocalDate.of(2026, 11, 17));
         assertThat(inserted.getCostAmount()).isEqualByComparingTo("985.00");
         assertThat(inserted.getAvgCostPrice()).isEqualByComparingTo("9.8500");
 
@@ -92,14 +102,15 @@ class PositionServiceImplTest {
         when(userPositionMapper.selectOne(any())).thenReturn(position(100, 0, 100, "985.00", "9.8500"));
         when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(1);
 
-        positionService.addOnBuy(3L, "600000", 100, new BigDecimal("1000.00"), new BigDecimal("5.00"),
-                new BigDecimal("10.00"), "D2B1", "D2");
+        positionService.addOnBuy(3L, "600000", 100, LocalDate.of(2026, 11, 17),
+                new BigDecimal("1000.00"), new BigDecimal("5.00"), new BigDecimal("10.00"), "D2B1", "D2");
 
         ArgumentCaptor<UserPosition> updateCaptor = ArgumentCaptor.forClass(UserPosition.class);
         verify(userPositionMapper).updateById(updateCaptor.capture());
         UserPosition update = updateCaptor.getValue();
         assertThat(update.getTotalQty()).isEqualTo(200);
         assertThat(update.getTodayBuyQty()).isEqualTo(200);
+        assertThat(update.getTodayBuyDate()).isEqualTo(LocalDate.of(2026, 11, 17));
         assertThat(update.getCostAmount()).isEqualByComparingTo("1990.00");
         assertThat(update.getAvgCostPrice()).isEqualByComparingTo("9.9500");
     }
@@ -180,6 +191,73 @@ class PositionServiceImplTest {
     }
 
     @Test
+    void 同一交易日加仓_今日买入累计() {
+        UserPosition p = position(100, 0, 100, "985.00", "9.8500");
+        p.setTodayBuyDate(D1);
+        when(userPositionMapper.selectOne(any())).thenReturn(p);
+        when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(1);
+
+        positionService.addOnBuy(3L, "600000", 100, D1, new BigDecimal("1000.00"),
+                new BigDecimal("5.00"), new BigDecimal("10.00"), "D1B2", "D1");
+
+        ArgumentCaptor<UserPosition> updateCaptor = ArgumentCaptor.forClass(UserPosition.class);
+        verify(userPositionMapper).updateById(updateCaptor.capture());
+        assertThat(updateCaptor.getValue().getTodayBuyQty()).isEqualTo(200);
+        assertThat(updateCaptor.getValue().getTodayBuyDate()).isEqualTo(D1);
+    }
+
+    @Test
+    void 新交易日首笔_今日桶重置() {
+        UserPosition p = position(100, 0, 100, "985.00", "9.8500");
+        p.setTodayBuyDate(D1);
+        when(userPositionMapper.selectOne(any())).thenReturn(p);
+        when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(1);
+
+        positionService.addOnBuy(3L, "600000", 100, D2, new BigDecimal("1000.00"),
+                new BigDecimal("5.00"), new BigDecimal("10.00"), "D2B1", "D2");
+
+        ArgumentCaptor<UserPosition> updateCaptor = ArgumentCaptor.forClass(UserPosition.class);
+        verify(userPositionMapper).updateById(updateCaptor.capture());
+        UserPosition update = updateCaptor.getValue();
+        assertThat(update.getTotalQty()).isEqualTo(200);
+        assertThat(update.getTodayBuyQty()).isEqualTo(100);
+        assertThat(update.getTodayBuyDate()).isEqualTo(D2);
+    }
+
+    @Test
+    void 旧交易日晚到记账_不复活当日冻结() {
+        UserPosition p = position(100, 0, 100, "985.00", "9.8500");
+        p.setTodayBuyDate(D2);
+        when(userPositionMapper.selectOne(any())).thenReturn(p);
+        when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(1);
+
+        positionService.addOnBuy(3L, "600000", 100, D1, new BigDecimal("1000.00"),
+                new BigDecimal("5.00"), new BigDecimal("10.00"), "D1B1", "D1");
+
+        ArgumentCaptor<UserPosition> updateCaptor = ArgumentCaptor.forClass(UserPosition.class);
+        verify(userPositionMapper).updateById(updateCaptor.capture());
+        UserPosition update = updateCaptor.getValue();
+        assertThat(update.getTotalQty()).isEqualTo(200);
+        assertThat(update.getTodayBuyQty()).isEqualTo(100);
+        assertThat(update.getTodayBuyDate()).isEqualTo(D2);
+    }
+
+    @Test
+    void 日切后昨日买入可卖_T1放行() {
+        UserPosition p = position(1000, 0, 300, "3000.00", "10.0000");
+        p.setTodayBuyDate(D1);
+        when(userPositionMapper.selectOne(any())).thenReturn(p);
+        when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(1);
+        when(quoteService.batchQuotes(any())).thenReturn(List.of(quote("600000", "10.00", D2)));
+
+        positionService.freeze(3L, "600000", 300, "O2P4", "O2");
+
+        ArgumentCaptor<UserPosition> updateCaptor = ArgumentCaptor.forClass(UserPosition.class);
+        verify(userPositionMapper).updateById(updateCaptor.capture());
+        assertThat(updateCaptor.getValue().getFrozenQty()).isEqualTo(300);
+    }
+
+    @Test
     void 冻结_已冻结部分排除_2003() {
         when(userPositionMapper.selectOne(any())).thenReturn(position(1000, 800, 0, "10000.00", "10.0000"));
 
@@ -223,8 +301,8 @@ class PositionServiceImplTest {
         when(userPositionMapper.selectOne(any())).thenReturn(null);
         when(userPositionMapper.insert(any(UserPosition.class))).thenThrow(new DuplicateKeyException("uk_user_stock"));
 
-        assertThatThrownBy(() -> positionService.addOnBuy(3L, "600000", 100, new BigDecimal("980.00"),
-                new BigDecimal("5.00"), new BigDecimal("9.80"), "D1B1", "D1"))
+        assertThatThrownBy(() -> positionService.addOnBuy(3L, "600000", 100, LocalDate.of(2026, 11, 17),
+                new BigDecimal("980.00"), new BigDecimal("5.00"), new BigDecimal("9.80"), "D1B1", "D1"))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(5001);
@@ -255,6 +333,19 @@ class PositionServiceImplTest {
         List<PositionResponse> result = positionService.listPositions(3L);
 
         assertThat(result.get(0).availableQty()).isEqualTo(500);
+    }
+
+    @Test
+    void 列表_行情已推进_昨日今日买入不再冻结() {
+        UserPosition p = position(1000, 0, 300, "10000.00", "10.0000");
+        p.setTodayBuyDate(D1);
+        when(userPositionMapper.selectList(any())).thenReturn(List.of(p));
+        when(quoteService.batchQuotes(any())).thenReturn(List.of(quote("600000", "10.00", D2)));
+
+        List<PositionResponse> result = positionService.listPositions(3L);
+
+        assertThat(result.get(0).todayBuyQty()).isZero();
+        assertThat(result.get(0).availableQty()).isEqualTo(1000);
     }
 
     @Test

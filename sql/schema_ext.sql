@@ -1,7 +1,7 @@
 -- ============================================================
--- paper-trade 扩展表建表脚本（4 张，随第二/四轮及选做项启用）
+-- paper-trade 扩展表建表 + 存量库升级脚本（5 张表 + 幂等 ALTER）
 -- 适用：MySQL 8.0 / InnoDB / utf8mb4，可重复执行
--- 对应文档：docs/design/03-数据库设计.md 第五章
+-- 对应文档：docs/design/03-数据库设计.md 第五章、§四.7（SET-02）
 -- ============================================================
 
 USE stock_sim;
@@ -70,3 +70,42 @@ CREATE TABLE IF NOT EXISTS sys_operation_log (
   PRIMARY KEY (id),
   KEY idx_operator_time (operator_id, create_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统操作审计日志';
+
+-- ------------------------------------------------------------
+-- 18. deal_booking_task 成交记账任务表（异步单侧记账状态闭环）
+--     T2' 落成交事实时同事务生成买/卖两条任务（status=1）；本侧记账成功同事务置 2；
+--     确定性失败（CHECK 约束等）或重试耗尽进死信置 3 待人工，补偿任务只重试 status=1。
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS deal_booking_task (
+  id                BIGINT      NOT NULL COMMENT '主键，雪花ID',
+  deal_no           VARCHAR(32) NOT NULL COMMENT '成交号（关联 deal_record.deal_no）',
+  side              TINYINT     NOT NULL COMMENT '侧：1买方 2卖方',
+  order_no          VARCHAR(32) NOT NULL COMMENT '本侧订单号',
+  user_id           BIGINT      NOT NULL COMMENT '本侧用户ID',
+  status            TINYINT     NOT NULL DEFAULT 1 COMMENT '状态：1待记账 2已记账 3确定性失败待人工',
+  attempt_count     INT         NOT NULL DEFAULT 0 COMMENT '失败尝试次数（消费重试+补偿次数）',
+  last_error        VARCHAR(200) DEFAULT NULL COMMENT '最近一次失败原因',
+  last_attempt_time DATETIME(3) DEFAULT NULL COMMENT '最近一次失败时间',
+  create_time       DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  update_time       DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_deal_side (deal_no, side),
+  KEY idx_status (status, create_time),
+  KEY idx_order_no (order_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='成交记账任务表（单侧记账状态闭环）';
+
+-- ------------------------------------------------------------
+-- 存量库升级（SET-02）：user_position 增加今日买入归属交易日
+--   当日买入可卖判断按 today_buy_date 与行情 trade_date 比较，日切只清 <= 收盘日的记录，
+--   迟到的旧交易日成交记账不会复活 today_buy。新库已在 schema.sql 中自带该列。
+-- ------------------------------------------------------------
+SET @col_exists = (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_position' AND COLUMN_NAME = 'today_buy_date'
+);
+SET @ddl = IF(@col_exists = 0,
+  'ALTER TABLE user_position ADD COLUMN today_buy_date DATE DEFAULT NULL COMMENT ''当日买入归属交易日（T+1归属，日切只清<=收盘日）'' AFTER today_buy_qty',
+  'SELECT 1');
+PREPARE upgrade_stmt FROM @ddl;
+EXECUTE upgrade_stmt;
+DEALLOCATE PREPARE upgrade_stmt;

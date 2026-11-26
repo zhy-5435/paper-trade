@@ -21,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -80,7 +81,7 @@ public class PositionServiceImpl implements PositionService {
     public void freeze(Long userId, String stockCode, long qty, String flowNo, String bizNo) {
         requirePositiveQty(qty);
         UserPosition position = requirePosition(userId, stockCode);
-        if (availableQty(position) < qty) {
+        if (availableQty(position, currentTradeDate(stockCode)) < qty) {
             throw new BizException(ErrorCode.POSITION_NOT_ENOUGH, "可卖持仓不足");
         }
         UserPosition update = new UserPosition();
@@ -106,8 +107,8 @@ public class PositionServiceImpl implements PositionService {
 
     @Override
     @Transactional
-    public void addOnBuy(Long userId, String stockCode, long qty, BigDecimal dealAmount, BigDecimal fee,
-                         BigDecimal dealPrice, String flowNo, String bizNo) {
+    public void addOnBuy(Long userId, String stockCode, long qty, LocalDate tradeDate, BigDecimal dealAmount,
+                         BigDecimal fee, BigDecimal dealPrice, String flowNo, String bizNo) {
         requirePositiveQty(qty);
         if (dealAmount == null || dealAmount.signum() < 0 || fee == null || fee.signum() < 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "成交金额或费用非法");
@@ -120,7 +121,8 @@ public class PositionServiceImpl implements PositionService {
         long newTotal = before.getTotalQty() + qty;
         BigDecimal newCost = before.getCostAmount().add(dealAmount).add(fee);
         BigDecimal newAvg = newCost.divide(BigDecimal.valueOf(newTotal), 4, RoundingMode.HALF_UP);
-        long newToday = before.getTodayBuyQty() + qty;
+        TodayBucket today = rollTodayBucket(before, tradeDate, qty);
+        long newToday = today.qty();
         if (isNew) {
             UserPosition insert = new UserPosition();
             insert.setUserId(userId);
@@ -128,6 +130,7 @@ public class PositionServiceImpl implements PositionService {
             insert.setTotalQty(newTotal);
             insert.setFrozenQty(0L);
             insert.setTodayBuyQty(newToday);
+            insert.setTodayBuyDate(today.date());
             insert.setCostAmount(newCost);
             insert.setAvgCostPrice(newAvg);
             try {
@@ -141,6 +144,7 @@ public class PositionServiceImpl implements PositionService {
             update.setVersion(before.getVersion());
             update.setTotalQty(newTotal);
             update.setTodayBuyQty(newToday);
+            update.setTodayBuyDate(today.date());
             update.setCostAmount(newCost);
             update.setAvgCostPrice(newAvg);
             casUpdate(update);
@@ -197,9 +201,52 @@ public class PositionServiceImpl implements PositionService {
         BigDecimal floatingPnl = marketValue.subtract(position.getCostAmount());
         BigDecimal pnlRatio = position.getCostAmount().signum() == 0 ? BigDecimal.ZERO
                 : floatingPnl.divide(position.getCostAmount(), 4, RoundingMode.HALF_UP);
+        LocalDate quoteDate = quote != null ? quote.tradeDate() : null;
+        long todayQty = effectiveTodayBuy(position, quoteDate);
         return new PositionResponse(position.getStockCode(), position.getTotalQty(), position.getFrozenQty(),
-                position.getTodayBuyQty(), availableQty(position), position.getCostAmount(),
+                todayQty, availableQty(position, quoteDate), position.getCostAmount(),
                 position.getAvgCostPrice(), latest, marketValue, floatingPnl, pnlRatio);
+    }
+
+    private LocalDate currentTradeDate(String stockCode) {
+        List<QuoteResponse> quotes = quoteService.batchQuotes(List.of(stockCode));
+        return quotes.isEmpty() ? null : quotes.get(0).tradeDate();
+    }
+
+    /**
+     * SET-02：today_buy 只在“归属交易日不早于当前行情交易日”时冻结；
+     * 早于行情日的今日买入已过 T+1，即使日切清零尚未执行/迟到记账复活也不再冻结。
+     */
+    private static long effectiveTodayBuy(UserPosition position, LocalDate currentTradeDate) {
+        long today = position.getTodayBuyQty() == null ? 0L : position.getTodayBuyQty();
+        if (today == 0) {
+            return 0L;
+        }
+        LocalDate buyDate = position.getTodayBuyDate();
+        if (buyDate == null || currentTradeDate == null) {
+            return today;
+        }
+        return buyDate.isBefore(currentTradeDate) ? 0L : today;
+    }
+
+    /** 按成交归属交易日累积 today_buy：同日累加、新交易日重置、旧交易日迟到记账不计入当日冻结 */
+    private static TodayBucket rollTodayBucket(UserPosition before, LocalDate tradeDate, long qty) {
+        long beforeQty = before.getTodayBuyQty() == null ? 0L : before.getTodayBuyQty();
+        LocalDate beforeDate = before.getTodayBuyDate();
+        if (beforeDate == null) {
+            return new TodayBucket(beforeQty + qty, tradeDate);
+        }
+        int cmp = tradeDate.compareTo(beforeDate);
+        if (cmp < 0) {
+            return new TodayBucket(beforeQty, beforeDate);
+        }
+        if (cmp == 0) {
+            return new TodayBucket(beforeQty + qty, beforeDate);
+        }
+        return new TodayBucket(qty, tradeDate);
+    }
+
+    private record TodayBucket(long qty, LocalDate date) {
     }
 
     private void casUpdate(UserPosition update) {
@@ -255,8 +302,8 @@ public class PositionServiceImpl implements PositionService {
         return position;
     }
 
-    private static long availableQty(UserPosition position) {
-        return position.getTotalQty() - position.getFrozenQty() - position.getTodayBuyQty();
+    private static long availableQty(UserPosition position, LocalDate currentTradeDate) {
+        return position.getTotalQty() - position.getFrozenQty() - effectiveTodayBuy(position, currentTradeDate);
     }
 
     private static void requirePositiveQty(long qty) {

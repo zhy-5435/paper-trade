@@ -153,7 +153,8 @@ class OrderServiceImplTest {
 
     private void stubListedStock() {
         when(stockService.getStock("600000")).thenReturn(stock(1, 100));
-        when(quoteService.getQuote("600000")).thenReturn(quote("11.00", "9.00"));
+        // CAC-03：下单校验与 trade_date 取 DB 权威行情，不走缓存
+        when(quoteService.getQuoteAuthoritative("600000")).thenReturn(quote("11.00", "9.00"));
     }
 
     @Test
@@ -181,6 +182,8 @@ class OrderServiceImplTest {
         assertThat(captor.getValue().getStatus()).isEqualTo(1);
         assertThat(captor.getValue().getRequestId()).isEqualTo("r1");
         verify(positionService, never()).freeze(any(), any(), anyLong(), any(), any());
+        verify(quoteService, never()).getQuote(org.mockito.ArgumentMatchers.anyString());
+        verify(quoteService).getQuoteAuthoritative("600000");
     }
 
     @Test

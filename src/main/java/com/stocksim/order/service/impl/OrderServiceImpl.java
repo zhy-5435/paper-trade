@@ -94,7 +94,8 @@ public class OrderServiceImpl implements OrderService {
         if (stock.status() == null || stock.status() != 1) {
             throw new BizException(ErrorCode.STOCK_SUSPENDED, "股票停牌或退市");
         }
-        QuoteResponse quote = quoteService.getQuote(request.stockCode());
+        // CAC-03：涨跌停与 trade_date 是下单硬约束，必须读 DB 权威值，不能用会滞后的行情缓存
+        QuoteResponse quote = quoteService.getQuoteAuthoritative(request.stockCode());
         if (request.price().compareTo(quote.limitUpPrice()) > 0
                 || request.price().compareTo(quote.limitDownPrice()) < 0) {
             throw new BizException(ErrorCode.PRICE_LIMIT, "委托价超出涨跌停范围");

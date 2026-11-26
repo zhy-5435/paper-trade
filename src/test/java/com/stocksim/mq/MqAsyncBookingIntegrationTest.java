@@ -5,7 +5,9 @@ import com.stocksim.account.entity.FundFlow;
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.common.BizNoGenerator;
 import com.stocksim.match.engine.DealContext;
+import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
+import com.stocksim.match.mapper.DealBookingTaskMapper;
 import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
@@ -46,6 +48,8 @@ class MqAsyncBookingIntegrationTest {
     @Autowired
     private DealRecordMapper dealRecordMapper;
     @Autowired
+    private DealBookingTaskMapper bookingTaskMapper;
+    @Autowired
     private FundFlowMapper fundFlowMapper;
     @Autowired
     private PositionService positionService;
@@ -80,6 +84,9 @@ class MqAsyncBookingIntegrationTest {
         assertThat(flowCount(BizNoGenerator.sellDealFund(dealNo))).isEqualTo(1);
         assertThat(flowCount(BizNoGenerator.sellFeeFund(dealNo))).isEqualTo(1);
         assertThat(positionService.getPosition(SELLER, STOCK).totalQty()).isEqualTo(sellerQtyBefore - QTY);
+        // FUN-02：买卖两侧记账任务均应为已记账
+        assertThat(taskStatus(dealNo, DealBookingTask.SIDE_BUY)).isEqualTo(DealBookingTask.STATUS_BOOKED);
+        assertThat(taskStatus(dealNo, DealBookingTask.SIDE_SELL)).isEqualTo(DealBookingTask.STATUS_BOOKED);
 
         // 重放买/卖两条消息：幂等前置应 ACK，不产生重复流水/成交
         DealContext ctx = new DealContext(dealNo, deal.getDealSeq(), deal.getStockCode(), deal.getDealPrice(),
@@ -118,5 +125,12 @@ class MqAsyncBookingIntegrationTest {
 
     private long flowCount(String flowNo) {
         return fundFlowMapper.selectCount(new LambdaQueryWrapper<FundFlow>().eq(FundFlow::getFlowNo, flowNo));
+    }
+
+    private Integer taskStatus(String dealNo, int side) {
+        DealBookingTask task = bookingTaskMapper.selectOne(new LambdaQueryWrapper<DealBookingTask>()
+                .eq(DealBookingTask::getDealNo, dealNo)
+                .eq(DealBookingTask::getSide, side));
+        return task == null ? null : task.getStatus();
     }
 }

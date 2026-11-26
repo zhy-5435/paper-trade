@@ -52,7 +52,8 @@ management:
 
 stocksim:
   jwt:
-    secret: ${JWT_SECRET:change-me-at-least-32-bytes-long-secret}
+    # 必须配置（JWT_SECRET 环境变量或 application-local.yml），缺失/默认值/不足 32 字节拒绝启动（SEC-01）
+    secret: ${JWT_SECRET:}
     expire-hours: 24
   snowflake:
     worker-id: 1
@@ -75,6 +76,9 @@ stocksim:
     bloom-expected-insertions: 10000
     bloom-false-probability: 0.01
     delayed-double-delete-ms: 1000
+    # 布隆降级自愈：装入失败/Redis 丢失过滤器后按间隔全量重建（CAC-01）
+    bloom-reseed-interval-ms: 60000
+    bloom-reseed-initial-delay-ms: 60000
   rate-limit:
     enabled: true
     order-per-second: 5
@@ -87,5 +91,16 @@ stocksim:
     sell-consumer-group: stocksim-sell-consumer
     max-reconsume-times: 5
     compensate-interval-ms: 60000
-    compensate-window-minutes: 10
+    # 补偿以 deal_booking_task 为驱动，扫所有待记账任务；单轮扫描/回填上限
+    compensate-batch-size: 200
     test-mode: false
+  reconcile:
+    # 运行时对账（OBS-01）：资金/持仓/订单三方口径，差异写 reconcile_diff 并告警
+    enabled: true
+    interval-ms: 600000
+    initial-delay-ms: 300000
+    # 单轮核对用户数上限，按 user_id 游标轮转覆盖全量
+    batch-size: 200
+  alarm:
+    # 告警外发 webhook（死信/对账差异）；为空只打日志
+    webhook-url: ${ALARM_WEBHOOK_URL:}

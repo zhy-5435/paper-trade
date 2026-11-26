@@ -47,7 +47,7 @@ public class MqTestController {
         return Result.ok("armed");
     }
 
-    @Operation(summary = "手动触发补偿任务（扫近窗口 deal_record 补发缺失记账）")
+    @Operation(summary = "手动触发补偿任务（扫所有待记账任务补发，并回填历史成交任务）")
     @PostMapping("/compensate")
     public Result<String> compensate() {
         compensateTask.compensate();

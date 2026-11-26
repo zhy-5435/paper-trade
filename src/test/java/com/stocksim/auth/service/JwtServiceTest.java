@@ -59,4 +59,38 @@ class JwtServiceTest {
         JwtService otherService = new JwtService(otherProps);
         assertThatThrownBy(() -> otherService.parse(token)).isInstanceOf(JwtException.class);
     }
+
+    @Test
+    void missingSecretRejectedAtStartup() {
+        assertThatThrownBy(() -> new JwtService(new JwtProperties()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("未配置");
+    }
+
+    @Test
+    void blankSecretRejectedAtStartup() {
+        JwtProperties properties = new JwtProperties();
+        properties.setSecret("   ");
+        assertThatThrownBy(() -> new JwtService(properties))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("未配置");
+    }
+
+    @Test
+    void publicDefaultSecretRejectedAtStartup() {
+        JwtProperties properties = new JwtProperties();
+        properties.setSecret("change-me-at-least-32-bytes-long-secret");
+        assertThatThrownBy(() -> new JwtService(properties))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("公开默认值");
+    }
+
+    @Test
+    void shortSecretRejectedAtStartup() {
+        JwtProperties properties = new JwtProperties();
+        properties.setSecret("too-short-secret");
+        assertThatThrownBy(() -> new JwtService(properties))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不足 32 字节");
+    }
 }

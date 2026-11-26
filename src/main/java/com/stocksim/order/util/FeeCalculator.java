@@ -20,6 +20,11 @@ public class FeeCalculator {
                 .max(tradeProperties.getCommissionMin()));
     }
 
+    /** 整单佣金的分笔进度值（不含最低值）：成交中按累计金额计收，末笔以 commission(累计金额) 补足差额 */
+    public BigDecimal proportionalCommission(BigDecimal amount) {
+        return Amounts.round2(amount.multiply(tradeProperties.getCommissionRate()));
+    }
+
     public BigDecimal stampTax(BigDecimal amount) {
         return Amounts.round2(amount.multiply(tradeProperties.getStampTaxRate()));
     }

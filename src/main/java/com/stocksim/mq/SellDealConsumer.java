@@ -27,11 +27,14 @@ public class SellDealConsumer implements RocketMQListener<DealBookingMessage>, R
     private final DealBookingService bookingService;
     private final MqTestHooks testHooks;
     private final MqProperties mqProperties;
+    private final DealBookingFailureHandler failureHandler;
 
-    public SellDealConsumer(DealBookingService bookingService, MqTestHooks testHooks, MqProperties mqProperties) {
+    public SellDealConsumer(DealBookingService bookingService, MqTestHooks testHooks, MqProperties mqProperties,
+                            DealBookingFailureHandler failureHandler) {
         this.bookingService = bookingService;
         this.testHooks = testHooks;
         this.mqProperties = mqProperties;
+        this.failureHandler = failureHandler;
     }
 
     @Override
@@ -39,7 +42,14 @@ public class SellDealConsumer implements RocketMQListener<DealBookingMessage>, R
         if (testHooks.isConsumePaused()) {
             throw new IllegalStateException("[test-mode] 卖方消费暂停, dealNo=" + message.getDealNo());
         }
-        bookingService.consumeSell(message.toDealContext());
+        try {
+            bookingService.consumeSell(message.toDealContext());
+        } catch (RuntimeException e) {
+            if (failureHandler.handle(message.getDealNo(), false, e)) {
+                return; // 确定性失败已转人工，停止重试
+            }
+            throw e;
+        }
     }
 
     @Override

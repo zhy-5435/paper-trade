@@ -14,11 +14,23 @@ import java.util.Date;
 @Component
 public class JwtService {
 
+    private static final String PUBLIC_DEFAULT_SECRET = "change-me-at-least-32-bytes-long-secret";
+
     private final SecretKey key;
     private final long expireMillis;
 
     public JwtService(JwtProperties properties) {
-        this.key = Keys.hmacShaKeyFor(properties.getSecret().getBytes(StandardCharsets.UTF_8));
+        String secret = properties.getSecret();
+        if (secret == null || secret.isBlank() || PUBLIC_DEFAULT_SECRET.equals(secret)) {
+            throw new IllegalStateException(
+                    "stocksim.jwt.secret 未配置或仍为公开默认值，请通过 JWT_SECRET 环境变量或 application-local.yml 配置专属密钥");
+        }
+        byte[] secretBytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (secretBytes.length < 32) {
+            throw new IllegalStateException(
+                    "stocksim.jwt.secret 不足 32 字节（当前 " + secretBytes.length + "），不满足 HS256 强度要求");
+        }
+        this.key = Keys.hmacShaKeyFor(secretBytes);
         this.expireMillis = properties.getExpireHours() * 3_600_000L;
     }
 

@@ -56,4 +56,11 @@ class FeeCalculatorTest {
         assertThat(calculator.buyFeeEstimate(new BigDecimal("1000.00"))).isEqualByComparingTo("5.00");
         assertThat(calculator.buyFeeEstimate(new BigDecimal("100000.00"))).isEqualByComparingTo("25.00");
     }
+
+    @Test
+    void 分笔进度佣金不含最低值() {
+        // FUN-01：分笔按累计金额费率计收，最低佣金只在整单末笔补足
+        assertThat(calculator.proportionalCommission(new BigDecimal("1000.00"))).isEqualByComparingTo("0.25");
+        assertThat(calculator.proportionalCommission(new BigDecimal("100000.00"))).isEqualByComparingTo("25.00");
+    }
 }

@@ -9,6 +9,9 @@ public interface QuoteService {
 
     QuoteResponse getQuote(String stockCode);
 
+    /** 下单等强一致场景直读 DB（CAC-03）：涨跌停校验、trade_date/expire_time 不取短 TTL 缓存 */
+    QuoteResponse getQuoteAuthoritative(String stockCode);
+
     List<QuoteResponse> batchQuotes(List<String> codes);
 
     int refreshAll(boolean ignoreSession);

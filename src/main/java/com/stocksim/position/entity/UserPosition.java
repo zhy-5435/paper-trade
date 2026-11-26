@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.Version;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @TableName("user_position")
@@ -19,6 +20,7 @@ public class UserPosition {
     private Long totalQty;
     private Long frozenQty;
     private Long todayBuyQty;
+    private LocalDate todayBuyDate;
     private BigDecimal costAmount;
     private BigDecimal avgCostPrice;
     private BigDecimal latestPrice;
@@ -78,6 +80,14 @@ public class UserPosition {
 
     public void setTodayBuyQty(Long todayBuyQty) {
         this.todayBuyQty = todayBuyQty;
+    }
+
+    public LocalDate getTodayBuyDate() {
+        return todayBuyDate;
+    }
+
+    public void setTodayBuyDate(LocalDate todayBuyDate) {
+        this.todayBuyDate = todayBuyDate;
     }
 
     public BigDecimal getCostAmount() {

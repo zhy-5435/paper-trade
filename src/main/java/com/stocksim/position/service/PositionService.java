@@ -5,6 +5,7 @@ import com.stocksim.position.dto.PositionFlowResponse;
 import com.stocksim.position.dto.PositionResponse;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 public interface PositionService {
@@ -27,9 +28,12 @@ public interface PositionService {
 
     void unfreeze(Long userId, String stockCode, long qty, String flowNo, String bizNo);
 
-    /** 买入成交增仓：成本加权平均（含费用）、today_buy_qty 增加（B1） */
-    void addOnBuy(Long userId, String stockCode, long qty, BigDecimal dealAmount, BigDecimal fee,
-                  BigDecimal dealPrice, String flowNo, String bizNo);
+    /**
+     * 买入成交增仓：成本加权平均（含费用）、today_buy_qty 按成交归属交易日累计（B1）。
+     * SET-02：today_buy 带日期归属，迟到的旧交易日成交不计入当日 T+1 冻结。
+     */
+    void addOnBuy(Long userId, String stockCode, long qty, LocalDate tradeDate, BigDecimal dealAmount,
+                  BigDecimal fee, BigDecimal dealPrice, String flowNo, String bizNo);
 
     /** 卖出成交减仓：同步解冻、按均价结转成本、清仓归零（S2） */
     void reduceOnSell(Long userId, String stockCode, long qty, BigDecimal dealPrice, String flowNo, String bizNo);

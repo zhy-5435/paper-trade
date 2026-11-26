@@ -6,6 +6,7 @@ import com.stocksim.common.lock.LockProvider;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.impl.OrderCancelService;
 import com.stocksim.position.mapper.UserPositionMapper;
+import com.stocksim.settlement.mapper.SettlementBatchMapper;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,8 @@ class SettlementLeaderLockTest {
     @Mock
     private OrderCancelService orderCancelService;
     @Mock
+    private SettlementBatchMapper batchMapper;
+    @Mock
     private Lock leader;
 
     @Test
@@ -45,12 +48,12 @@ class SettlementLeaderLockTest {
         when(lockProvider.settlementLeaderLock()).thenReturn(leader);
         when(leader.tryLock(0, TimeUnit.SECONDS)).thenReturn(false);
         SettlementService service = new SettlementService(tradeOrderMapper, stockQuoteMapper, stockInfoMapper,
-                userPositionMapper, cacheClient, lockProvider, orderCancelService);
+                userPositionMapper, cacheClient, lockProvider, orderCancelService, batchMapper);
 
         assertThatThrownBy(service::run)
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(5001);
-        verifyNoInteractions(stockQuoteMapper, tradeOrderMapper, cacheClient);
+        verifyNoInteractions(stockQuoteMapper, tradeOrderMapper, cacheClient, batchMapper);
     }
 }

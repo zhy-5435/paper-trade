@@ -1,6 +1,7 @@
 package com.stocksim.match.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.stocksim.account.entity.FundFlow;
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.account.service.AccountService;
@@ -38,11 +39,12 @@ public class DealBookingService {
     private final AccountService accountService;
     private final PositionService positionService;
     private final FeeCalculator feeCalculator;
+    private final DealBookingTaskService bookingTaskService;
 
     public DealBookingService(TradeOrderMapper tradeOrderMapper, DealOrderDailyMapper dealOrderDailyMapper,
                               FundFlowMapper fundFlowMapper, OrderService orderService,
                               AccountService accountService, PositionService positionService,
-                              FeeCalculator feeCalculator) {
+                              FeeCalculator feeCalculator, DealBookingTaskService bookingTaskService) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.dealOrderDailyMapper = dealOrderDailyMapper;
         this.fundFlowMapper = fundFlowMapper;
@@ -50,6 +52,7 @@ public class DealBookingService {
         this.accountService = accountService;
         this.positionService = positionService;
         this.feeCalculator = feeCalculator;
+        this.bookingTaskService = bookingTaskService;
     }
 
     /** 异步买方消费入口（T3b）：幂等前置 → requireOpenOrder → 单侧记账 */
@@ -79,41 +82,62 @@ public class DealBookingService {
                 new LambdaQueryWrapper<FundFlow>().eq(FundFlow::getFlowNo, flowNo)) > 0;
     }
 
-    /** 买方单侧记账（调用方事务内）：扣款 B5 + 佣金 B7 + 增仓 B1 + 订单 CAS + 日汇总 */
+    /**
+     * 买方单侧记账（调用方事务内）：扣款 B5 + 佣金 B7 + 增仓 B1 + 订单 CAS + 日汇总。
+     * 佣金按整单口径（FUN-01）：分笔按累计成交金额费率结算，全部成交的末笔补足最低佣金，
+     * 与下单冻结的整单预估佣金一致，避免分笔各收 5 元击穿冻结。
+     */
     public void bookBuy(DealContext ctx, TradeOrder buy) {
         long qty = ctx.dealQty();
-        if (buy.getEntrustQty() - buy.getMatchedQty() < qty) {
+        long remainBefore = buy.getEntrustQty() - buy.getMatchedQty();
+        if (remainBefore < qty) {
             throw new BizException(ErrorCode.MATCH_CONFLICT, "订单剩余数量不足，待重试");
         }
         BigDecimal amount = Amounts.round2(ctx.dealPrice().multiply(BigDecimal.valueOf(qty)));
-        BigDecimal commission = feeCalculator.commission(amount);
+        BigDecimal cumAmount = buy.getMatchedAmount().add(amount);
+        BigDecimal commission = feeDelta(buy, qty == remainBefore
+                ? feeCalculator.commission(cumAmount)
+                : feeCalculator.proportionalCommission(cumAmount));
         BigDecimal unfreeze = buyUnfreeze(buy, qty);
         accountService.deduct(ctx.buyerUserId(), amount, unfreeze,
                 BizNoGenerator.buyDealFund(ctx.dealNo()), ctx.dealNo());
-        accountService.fee(ctx.buyerUserId(), commission,
-                BizNoGenerator.buyFeeFund(ctx.dealNo()), ctx.dealNo());
-        positionService.addOnBuy(ctx.buyerUserId(), ctx.stockCode(), qty, amount, commission, ctx.dealPrice(),
-                BizNoGenerator.buyPosition(ctx.dealNo()), ctx.dealNo());
+        if (commission.signum() > 0) {
+            accountService.fee(ctx.buyerUserId(), commission,
+                    BizNoGenerator.buyFeeFund(ctx.dealNo()), ctx.dealNo());
+        }
+        positionService.addOnBuy(ctx.buyerUserId(), ctx.stockCode(), qty, buy.getTradeDate(), amount, commission,
+                ctx.dealPrice(), BizNoGenerator.buyPosition(ctx.dealNo()), ctx.dealNo());
         transitOrder(buy, qty, amount, commission, unfreeze, true);
-        upsertDaily(buy, qty, amount, commission);
+        accumulateDaily(buy, qty, amount, commission);
+        bookingTaskService.markBooked(ctx.dealNo(), true);
     }
 
-    /** 卖方单侧记账（调用方事务内）：减仓解冻 S2 + 入账 S6 + 佣金印花税 S7 + 订单 CAS + 日汇总 */
+    /**
+     * 卖方单侧记账（调用方事务内）：减仓解冻 S2 + 入账 S6 + 佣金印花税 S7 + 订单 CAS + 日汇总。
+     * 费用同样按整单口径：末笔以 sellFee(累计金额) 结算最低佣金与印花税差额，零股封顶仍对整单生效。
+     */
     public void bookSell(DealContext ctx, TradeOrder sell) {
         long qty = ctx.dealQty();
-        if (sell.getEntrustQty() - sell.getMatchedQty() < qty) {
+        long remainBefore = sell.getEntrustQty() - sell.getMatchedQty();
+        if (remainBefore < qty) {
             throw new BizException(ErrorCode.MATCH_CONFLICT, "订单剩余数量不足，待重试");
         }
         BigDecimal amount = Amounts.round2(ctx.dealPrice().multiply(BigDecimal.valueOf(qty)));
-        BigDecimal sellFee = feeCalculator.sellFee(amount);
+        BigDecimal cumAmount = sell.getMatchedAmount().add(amount);
+        BigDecimal sellFee = feeDelta(sell, qty == remainBefore
+                ? feeCalculator.sellFee(cumAmount)
+                : feeCalculator.proportionalCommission(cumAmount).add(feeCalculator.stampTax(cumAmount)));
         positionService.reduceOnSell(ctx.sellerUserId(), ctx.stockCode(), qty, ctx.dealPrice(),
                 BizNoGenerator.sellPosition(ctx.dealNo()), ctx.dealNo());
         accountService.credit(ctx.sellerUserId(), amount,
                 BizNoGenerator.sellDealFund(ctx.dealNo()), ctx.dealNo());
-        accountService.fee(ctx.sellerUserId(), sellFee,
-                BizNoGenerator.sellFeeFund(ctx.dealNo()), ctx.dealNo());
+        if (sellFee.signum() > 0) {
+            accountService.fee(ctx.sellerUserId(), sellFee,
+                    BizNoGenerator.sellFeeFund(ctx.dealNo()), ctx.dealNo());
+        }
         transitOrder(sell, qty, amount, sellFee, BigDecimal.ZERO, false);
-        upsertDaily(sell, qty, amount, sellFee);
+        accumulateDaily(sell, qty, amount, sellFee);
+        bookingTaskService.markBooked(ctx.dealNo(), false);
     }
 
     public TradeOrder requireOpenOrder(String orderNo) {
@@ -124,6 +148,12 @@ public class DealBookingService {
             throw new BizException(ErrorCode.MATCH_CONFLICT, "订单状态已变化，待重试");
         }
         return order;
+    }
+
+    /** 整单口径费用差额：目标值为累计金额对应的整单费用，只收本笔应补差额（FUN-01） */
+    private static BigDecimal feeDelta(TradeOrder order, BigDecimal target) {
+        BigDecimal delta = target.subtract(order.getFeeAmount());
+        return delta.signum() > 0 ? delta : BigDecimal.ZERO;
     }
 
     /** P2：部分成交按剩余冻结占比解冻（HALF_UP 到分），最后一笔成交解冻剩余精确值，保证零残留 */
@@ -154,28 +184,15 @@ public class DealBookingService {
         }
     }
 
-    private void upsertDaily(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee) {
-        DealOrderDaily daily = dealOrderDailyMapper.selectOne(
-                new LambdaQueryWrapper<DealOrderDaily>()
-                        .eq(DealOrderDaily::getUserId, order.getUserId())
-                        .eq(DealOrderDaily::getTradeDate, order.getTradeDate())
-                        .eq(DealOrderDaily::getOrderNo, order.getOrderNo()));
-        if (daily == null) {
-            DealOrderDaily insert = new DealOrderDaily();
-            insert.setTradeDate(order.getTradeDate());
-            insert.setUserId(order.getUserId());
-            insert.setOrderNo(order.getOrderNo());
-            insert.setDealQty(qty);
-            insert.setDealAmount(amount);
-            insert.setFeeAmount(fee);
-            dealOrderDailyMapper.insert(insert);
-        } else {
-            DealOrderDaily update = new DealOrderDaily();
-            update.setId(daily.getId());
-            update.setDealQty(daily.getDealQty() + qty);
-            update.setDealAmount(daily.getDealAmount().add(amount));
-            update.setFeeAmount(daily.getFeeAmount().add(fee));
-            dealOrderDailyMapper.updateById(update);
-        }
+    private void accumulateDaily(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee) {
+        DealOrderDaily daily = new DealOrderDaily();
+        daily.setId(IdWorker.getId());
+        daily.setTradeDate(order.getTradeDate());
+        daily.setUserId(order.getUserId());
+        daily.setOrderNo(order.getOrderNo());
+        daily.setDealQty(qty);
+        daily.setDealAmount(amount);
+        daily.setFeeAmount(fee);
+        dealOrderDailyMapper.accumulate(daily);
     }
 }

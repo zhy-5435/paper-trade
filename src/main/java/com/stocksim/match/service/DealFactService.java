@@ -22,10 +22,13 @@ public class DealFactService {
 
     private final DealRecordMapper dealRecordMapper;
     private final QuoteService quoteService;
+    private final DealBookingTaskService bookingTaskService;
 
-    public DealFactService(DealRecordMapper dealRecordMapper, QuoteService quoteService) {
+    public DealFactService(DealRecordMapper dealRecordMapper, QuoteService quoteService,
+                           DealBookingTaskService bookingTaskService) {
         this.dealRecordMapper = dealRecordMapper;
         this.quoteService = quoteService;
+        this.bookingTaskService = bookingTaskService;
     }
 
     /** 幂等落成交事实：已存在返回 false（跳过），新落库返回 true。调用方事务内执行（同步 T2 / BUY 执行器 T2'）。 */
@@ -49,6 +52,8 @@ public class DealFactService {
         record.setDealSeq(ctx.dealSeq());
         record.setDealTime(LocalDateTime.now(TradeCalendar.ZONE));
         dealRecordMapper.insert(record);
+        // FUN-02：记账任务与成交事实同事务，记账状态不依赖消息可达性
+        bookingTaskService.createTasks(ctx);
         // P4：行情量额由实际成交累加，与 deal_record 可勾稽
         quoteService.accumulateDeal(ctx.stockCode(), qty, amount);
         return true;

@@ -27,11 +27,14 @@ public class BuyDealConsumer implements RocketMQListener<DealBookingMessage>, Ro
     private final DealBookingService bookingService;
     private final MqTestHooks testHooks;
     private final MqProperties mqProperties;
+    private final DealBookingFailureHandler failureHandler;
 
-    public BuyDealConsumer(DealBookingService bookingService, MqTestHooks testHooks, MqProperties mqProperties) {
+    public BuyDealConsumer(DealBookingService bookingService, MqTestHooks testHooks, MqProperties mqProperties,
+                           DealBookingFailureHandler failureHandler) {
         this.bookingService = bookingService;
         this.testHooks = testHooks;
         this.mqProperties = mqProperties;
+        this.failureHandler = failureHandler;
     }
 
     @Override
@@ -40,7 +43,14 @@ public class BuyDealConsumer implements RocketMQListener<DealBookingMessage>, Ro
             // test-mode 暂停：抛异常挂起当前队列，恢复后重试补齐记账（B6 在途窗口）
             throw new IllegalStateException("[test-mode] 买方消费暂停, dealNo=" + message.getDealNo());
         }
-        bookingService.consumeBuy(message.toDealContext());
+        try {
+            bookingService.consumeBuy(message.toDealContext());
+        } catch (RuntimeException e) {
+            if (failureHandler.handle(message.getDealNo(), true, e)) {
+                return; // 确定性失败已转人工，停止重试
+            }
+            throw e;
+        }
     }
 
     @Override

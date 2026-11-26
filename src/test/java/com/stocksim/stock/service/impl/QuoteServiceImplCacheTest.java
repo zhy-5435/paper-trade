@@ -127,6 +127,27 @@ class QuoteServiceImplCacheTest {
     }
 
     @Test
+    void 权威行情直读DB不读写缓存() {
+        when(stockQuoteMapper.selectOne(any())).thenReturn(quote());
+
+        QuoteResponse result = service.getQuoteAuthoritative(CODE);
+
+        assertThat(result.stockCode()).isEqualTo(CODE);
+        assertThat(result.limitUpPrice()).isEqualByComparingTo("11.00");
+        verifyNoInteractions(cacheClient);
+    }
+
+    @Test
+    void 权威行情不存在抛1001() {
+        when(stockQuoteMapper.selectOne(any())).thenReturn(null);
+
+        assertThatThrownBy(() -> service.getQuoteAuthoritative("999999"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode())
+                .isEqualTo(ErrorCode.PARAM_ERROR);
+    }
+
+    @Test
     void 刷新成功失效行情缓存() {
         StockInfo stock = new StockInfo();
         stock.setStockCode(CODE);

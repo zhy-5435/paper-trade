@@ -74,6 +74,16 @@ public class QuoteServiceImpl implements QuoteService {
         return resp;
     }
 
+    @Override
+    public QuoteResponse getQuoteAuthoritative(String stockCode) {
+        StockQuote quote = stockQuoteMapper.selectOne(
+                new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getStockCode, stockCode));
+        if (quote == null) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "行情不存在");
+        }
+        return toResponse(quote);
+    }
+
     /** 行情短 TTL + 随机打散防雪崩（Q1，对齐刷新间隔） */
     private long quoteTtlWithJitter() {
         long base = cacheProperties.getQuoteTtlMs();
@@ -112,18 +122,8 @@ public class QuoteServiceImpl implements QuoteService {
     @Override
     @Transactional
     public void accumulateDeal(String stockCode, long qty, BigDecimal amount) {
-        StockQuote quote = stockQuoteMapper.selectOne(
-                new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getStockCode, stockCode));
-        if (quote == null) {
+        if (stockQuoteMapper.accumulateDeal(stockCode, qty, amount) == 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "行情不存在");
-        }
-        StockQuote update = new StockQuote();
-        update.setId(quote.getId());
-        update.setVersion(quote.getVersion());
-        update.setTotalVolume(quote.getTotalVolume() + qty);
-        update.setTotalAmount(quote.getTotalAmount().add(amount));
-        if (stockQuoteMapper.updateById(update) == 0) {
-            throw new BizException(ErrorCode.SYSTEM_BUSY, "行情量额并发冲突，请重试");
         }
     }
 

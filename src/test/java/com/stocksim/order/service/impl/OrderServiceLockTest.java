@@ -69,7 +69,7 @@ class OrderServiceLockTest {
         when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(stockService.getStock("600000")).thenReturn(new StockResponse("600000", "浦发银行", 1, 1,
                 new BigDecimal("10.00"), new BigDecimal("0.10"), 100, 1, LocalDate.of(2020, 1, 1)));
-        when(quoteService.getQuote("600000")).thenReturn(new QuoteResponse("600000", LocalDate.of(2026, 11, 16),
+        when(quoteService.getQuoteAuthoritative("600000")).thenReturn(new QuoteResponse("600000", LocalDate.of(2026, 11, 16),
                 new BigDecimal("10.00"), null, new BigDecimal("10.00"), null, null,
                 new BigDecimal("11.00"), new BigDecimal("9.00"), 0L, BigDecimal.ZERO, BigDecimal.ZERO,
                 LocalDateTime.of(2026, 11, 16, 9, 30)));

@@ -11,6 +11,7 @@ import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealOrderDailyMapper;
 import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.match.service.DealBookingService;
+import com.stocksim.match.service.DealBookingTaskService;
 import com.stocksim.match.service.DealFactService;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
@@ -62,6 +63,8 @@ class SyncDealNotifyTest {
     private QuoteService quoteService;
     @Mock
     private FundFlowMapper fundFlowMapper;
+    @Mock
+    private DealBookingTaskService bookingTaskService;
 
     private SyncDealNotify notify;
 
@@ -69,8 +72,8 @@ class SyncDealNotifyTest {
     void setUp() {
         FeeCalculator feeCalculator = new FeeCalculator(new TradeProperties());
         DealBookingService bookingService = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper,
-                fundFlowMapper, orderService, accountService, positionService, feeCalculator);
-        DealFactService dealFactService = new DealFactService(dealRecordMapper, quoteService);
+                fundFlowMapper, orderService, accountService, positionService, feeCalculator, bookingTaskService);
+        DealFactService dealFactService = new DealFactService(dealRecordMapper, quoteService, bookingTaskService);
         notify = new SyncDealNotify(bookingService, dealFactService);
         lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
                 .thenReturn(true);
@@ -144,8 +147,9 @@ class SyncDealNotifyTest {
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
                 eq("D1B5"), eq("D1"));
         verify(accountService).fee(eq(1L), eq(new BigDecimal("5.00")), eq("D1B7"), eq("D1"));
-        verify(positionService).addOnBuy(eq(1L), eq(STOCK), eq(100L), eq(new BigDecimal("990.00")),
-                eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")), eq("D1B1"), eq("D1"));
+        verify(positionService).addOnBuy(eq(1L), eq(STOCK), eq(100L), eq(TRADE_DATE),
+                eq(new BigDecimal("990.00")), eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")),
+                eq("D1B1"), eq("D1"));
 
         ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
         verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
@@ -206,12 +210,12 @@ class SyncDealNotifyTest {
     }
 
     @Test
-    void dailySummaryInsertsBothSides() {
+    void dailySummaryAccumulatesBothSides() {
         orders(buyOrder(100, 0, "1015.00"), sellOrder(100, 0, 100));
         notify.onDeal(ctx("9.90", 100));
 
         ArgumentCaptor<DealOrderDaily> daily = ArgumentCaptor.forClass(DealOrderDaily.class);
-        verify(dealOrderDailyMapper, org.mockito.Mockito.times(2)).insert(daily.capture());
+        verify(dealOrderDailyMapper, org.mockito.Mockito.times(2)).accumulate(daily.capture());
         DealOrderDaily buyDaily = daily.getAllValues().get(0);
         DealOrderDaily sellDaily = daily.getAllValues().get(1);
         assertThat(buyDaily.getUserId()).isEqualTo(1L);
@@ -224,25 +228,23 @@ class SyncDealNotifyTest {
     }
 
     @Test
-    void dailySummaryAccumulatesOnExisting() {
-        orders(buyOrder(100, 0, "1015.00"), sellOrder(100, 0, 100));
-        DealOrderDaily existing = new DealOrderDaily();
-        existing.setId(9L);
-        existing.setUserId(1L);
-        existing.setTradeDate(TRADE_DATE);
-        existing.setOrderNo("B1");
-        existing.setDealQty(50L);
-        existing.setDealAmount(new BigDecimal("490.00"));
-        existing.setFeeAmount(new BigDecimal("2.50"));
-        when(dealOrderDailyMapper.selectOne(any())).thenReturn(existing, (DealOrderDaily) null);
-        notify.onDeal(ctx("9.90", 100));
+    void dailySummaryPassesIncrementsOnRepeatFill() {
+        // FUN-03：日汇总不再先查后改，每笔成交按增量交给数据库原子累加
+        TradeOrder buy = buyOrder(200, 100, "1002.50");
+        buy.setMatchedAmount(new BigDecimal("980.00"));
+        buy.setFeeAmount(new BigDecimal("0.25"));
+        buy.setStatus(OrderStateMachine.PARTIAL_FILLED);
+        orders(buy, sellOrder(100, 0, 100));
+        notify.onDeal(ctx("9.80", 100));
 
-        ArgumentCaptor<DealOrderDaily> update = ArgumentCaptor.forClass(DealOrderDaily.class);
-        verify(dealOrderDailyMapper).updateById(update.capture());
-        assertThat(update.getValue().getId()).isEqualTo(9L);
-        assertThat(update.getValue().getDealQty()).isEqualTo(150);
-        assertThat(update.getValue().getDealAmount()).isEqualByComparingTo("1480.00");
-        assertThat(update.getValue().getFeeAmount()).isEqualByComparingTo("7.50");
+        ArgumentCaptor<DealOrderDaily> daily = ArgumentCaptor.forClass(DealOrderDaily.class);
+        verify(dealOrderDailyMapper, org.mockito.Mockito.times(2)).accumulate(daily.capture());
+        DealOrderDaily buyDaily = daily.getAllValues().get(0);
+        assertThat(buyDaily.getDealQty()).isEqualTo(100);
+        assertThat(buyDaily.getDealAmount()).isEqualByComparingTo("980.00");
+        assertThat(buyDaily.getFeeAmount()).isEqualByComparingTo("4.75");
+        verify(dealOrderDailyMapper, org.mockito.Mockito.never()).selectOne(any());
+        verify(dealOrderDailyMapper, org.mockito.Mockito.never()).updateById(any(DealOrderDaily.class));
     }
 
     @Test

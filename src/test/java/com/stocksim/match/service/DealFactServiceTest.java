@@ -28,12 +28,14 @@ class DealFactServiceTest {
     private DealRecordMapper dealRecordMapper;
     @Mock
     private QuoteService quoteService;
+    @Mock
+    private DealBookingTaskService bookingTaskService;
 
     private DealFactService service;
 
     @BeforeEach
     void setUp() {
-        service = new DealFactService(dealRecordMapper, quoteService);
+        service = new DealFactService(dealRecordMapper, quoteService, bookingTaskService);
     }
 
     private DealContext ctx() {
@@ -54,6 +56,8 @@ class DealFactServiceTest {
         assertThat(record.getValue().getBuyerOrderNo()).isEqualTo("B1");
         assertThat(record.getValue().getSellerOrderNo()).isEqualTo("S1");
         verify(quoteService).accumulateDeal(STOCK, 100, new BigDecimal("990.00"));
+        // FUN-02：记账任务与成交事实同事务创建
+        verify(bookingTaskService).createTasks(any(DealContext.class));
     }
 
     @Test
@@ -64,6 +68,7 @@ class DealFactServiceTest {
         assertThat(inserted).isFalse();
         verify(dealRecordMapper, never()).insert(any(DealRecord.class));
         verify(quoteService, never()).accumulateDeal(any(), org.mockito.ArgumentMatchers.anyLong(), any());
+        verify(bookingTaskService, never()).createTasks(any(DealContext.class));
     }
 
     @Test

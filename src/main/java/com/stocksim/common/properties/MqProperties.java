@@ -12,7 +12,7 @@ public class MqProperties {
     private String sellConsumerGroup = "stocksim-sell-consumer";
     private int maxReconsumeTimes = 5;
     private long compensateIntervalMs = 60000;
-    private int compensateWindowMinutes = 10;
+    private int compensateBatchSize = 200;
     private boolean testMode = false;
 
     public String getTopic() {
@@ -71,12 +71,12 @@ public class MqProperties {
         this.compensateIntervalMs = compensateIntervalMs;
     }
 
-    public int getCompensateWindowMinutes() {
-        return compensateWindowMinutes;
+    public int getCompensateBatchSize() {
+        return compensateBatchSize;
     }
 
-    public void setCompensateWindowMinutes(int compensateWindowMinutes) {
-        this.compensateWindowMinutes = compensateWindowMinutes;
+    public void setCompensateBatchSize(int compensateBatchSize) {
+        this.compensateBatchSize = compensateBatchSize;
     }
 
     public boolean isTestMode() {

@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -53,13 +54,16 @@ class DealBookingServiceTest {
     private AccountService accountService;
     @Mock
     private PositionService positionService;
+    @Mock
+    private DealBookingTaskService bookingTaskService;
 
     private DealBookingService service;
 
     @BeforeEach
     void setUp() {
         service = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper, fundFlowMapper,
-                orderService, accountService, positionService, new FeeCalculator(new TradeProperties()));
+                orderService, accountService, positionService, new FeeCalculator(new TradeProperties()),
+                bookingTaskService);
         lenient().when(fundFlowMapper.selectCount(any())).thenReturn(0L);
         lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
                 .thenReturn(true);
@@ -85,6 +89,14 @@ class DealBookingServiceTest {
         return order;
     }
 
+    private TradeOrder buyOrderAfterFirstFill(String frozen, String matchedAmount, String feeAmount) {
+        TradeOrder order = buyOrder(200, 100, frozen);
+        order.setMatchedAmount(new BigDecimal(matchedAmount));
+        order.setFeeAmount(new BigDecimal(feeAmount));
+        order.setStatus(OrderStateMachine.PARTIAL_FILLED);
+        return order;
+    }
+
     private TradeOrder sellOrder(long entrust, long matched, long frozenQty) {
         TradeOrder order = new TradeOrder();
         order.setId(2L);
@@ -106,7 +118,11 @@ class DealBookingServiceTest {
     }
 
     private DealContext ctx(String price, long qty) {
-        return new DealContext("D1", 1L, STOCK, new BigDecimal(price), qty, "B1", "S1", 1L, 2L);
+        return ctx("D1", price, qty);
+    }
+
+    private DealContext ctx(String dealNo, String price, long qty) {
+        return new DealContext(dealNo, 1L, STOCK, new BigDecimal(price), qty, "B1", "S1", 1L, 2L);
     }
 
     @Test
@@ -146,12 +162,14 @@ class DealBookingServiceTest {
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
                 eq("D1B5"), eq("D1"));
         verify(accountService).fee(eq(1L), eq(new BigDecimal("5.00")), eq("D1B7"), eq("D1"));
-        verify(positionService).addOnBuy(eq(1L), eq(STOCK), eq(100L), eq(new BigDecimal("990.00")),
-                eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")), eq("D1B1"), eq("D1"));
+        verify(positionService).addOnBuy(eq(1L), eq(STOCK), eq(100L), eq(TRADE_DATE),
+                eq(new BigDecimal("990.00")), eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")),
+                eq("D1B1"), eq("D1"));
         ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
         verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
         assertThat(update.getValue().getMatchedQty()).isEqualTo(100);
         assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("0.00");
+        verify(bookingTaskService).markBooked("D1", true);
     }
 
     @Test
@@ -168,6 +186,7 @@ class DealBookingServiceTest {
         ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
         verify(orderService).casTransit(eq(sell), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
         assertThat(update.getValue().getFrozenQty()).isZero();
+        verify(bookingTaskService).markBooked("D1", false);
     }
 
     @Test
@@ -180,14 +199,50 @@ class DealBookingServiceTest {
         ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
         verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.PARTIAL_FILLED), update.capture(), eq(1), isNull());
         assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("1002.50");
+        // FUN-01：非末笔只按累计金额费率计收，不触发最低佣金
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"));
+    }
+
+    @Test
+    void bookBuySplitFillChargesWholeOrderCommissionOnce() {
+        // FUN-01 复现算例：买 200@10 冻结 2005，分两笔各 100 股成交
+        // 首笔按累计 1000 费率收 0.25（解冻含佣金预留份额，余额不击穿冻结），末笔补足 4.75，整单佣金恰 5.00
+        TradeOrder first = buyOrder(200, 0, "2005.00");
+        service.bookBuy(ctx("D1", "10.00", 100), first);
+        TradeOrder second = buyOrderAfterFirstFill("1002.50", "1000.00", "0.25");
+        service.bookBuy(ctx("D2", "10.00", 100), second);
+
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"));
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"));
+        ArgumentCaptor<TradeOrder> updates = ArgumentCaptor.forClass(TradeOrder.class);
+        verify(orderService, org.mockito.Mockito.times(2))
+                .casTransit(any(TradeOrder.class), anyInt(), updates.capture(), eq(1), isNull());
+        assertThat(updates.getAllValues().get(1).getFeeAmount()).isEqualByComparingTo("5.00");
+    }
+
+    @Test
+    void bookSellSplitFillChargesWholeOrderFeeOnce() {
+        // 卖 200@9.90 分两笔：首笔 0.25 佣金 + 0.50 印花，末笔整单费用 5.99 补齐差额
+        TradeOrder first = sellOrder(200, 0, 200);
+        service.bookSell(ctx("S1", "9.90", 100), first);
+        TradeOrder second = sellOrder(200, 100, 100);
+        second.setMatchedAmount(new BigDecimal("990.00"));
+        second.setFeeAmount(new BigDecimal("0.75"));
+        second.setStatus(OrderStateMachine.PARTIAL_FILLED);
+        service.bookSell(ctx("S2", "9.90", 100), second);
+
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("0.75")), eq("S1S7"), eq("S1"));
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.24")), eq("S2S7"), eq("S2"));
     }
 
     @Test
     void bookBuyLastFillUnfreezesExactRemainder() {
-        TradeOrder buy = buyOrder(200, 100, "1002.50");
-        service.bookBuy(ctx("9.80", 100), buy);
+        // §6.3 剩余 100 股全部成交 → 解冻剩余精确值 1002.50，冻结零残留；佣金补足至整单 5.00
+        TradeOrder buy = buyOrderAfterFirstFill("1002.50", "980.00", "0.25");
+        service.bookBuy(ctx("D2", "9.80", 100), buy);
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
-                eq("D1B5"), eq("D1"));
+                eq("D2B5"), eq("D2"));
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"));
         ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
         verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
         assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("0.00");
@@ -222,15 +277,20 @@ class DealBookingServiceTest {
     }
 
     @Test
-    void bookBuyUpsertsDaily() {
+    void bookBuyAccumulatesDailyAtomically() {
+        // FUN-03：日汇总走 INSERT ... ON DUPLICATE KEY UPDATE 增量累加，无读-改-写
         TradeOrder buy = buyOrder(100, 0, "1015.00");
         service.bookBuy(ctx("9.90", 100), buy);
         ArgumentCaptor<DealOrderDaily> daily = ArgumentCaptor.forClass(DealOrderDaily.class);
-        verify(dealOrderDailyMapper).insert(daily.capture());
+        verify(dealOrderDailyMapper).accumulate(daily.capture());
+        assertThat(daily.getValue().getId()).isNotNull();
         assertThat(daily.getValue().getUserId()).isEqualTo(1L);
+        assertThat(daily.getValue().getOrderNo()).isEqualTo("B1");
         assertThat(daily.getValue().getDealQty()).isEqualTo(100);
         assertThat(daily.getValue().getDealAmount()).isEqualByComparingTo("990.00");
         assertThat(daily.getValue().getFeeAmount()).isEqualByComparingTo("5.00");
         assertThat(daily.getValue().getTradeDate()).isEqualTo(TRADE_DATE);
+        verify(dealOrderDailyMapper, never()).selectOne(any());
+        verify(dealOrderDailyMapper, never()).updateById(any(DealOrderDaily.class));
     }
 }
