@@ -51,6 +51,8 @@ class MatchEngineTest {
     private DealNotify dealNotify;
     @Mock
     private BizNoGenerator bizNoGenerator;
+    @Mock
+    private MatchStats stats;
 
     private DealSeq dealSeq;
     private MatchEngine engine;
@@ -60,7 +62,7 @@ class MatchEngineTest {
     void setUp() {
         dealSeq = new DealSeq();
         engine = new MatchEngine(tradeOrderMapper, dealRecordMapper, stockService, dealNotify, bizNoGenerator, dealSeq,
-                new LocalLockProvider());
+                new LocalLockProvider(), stats);
         lenient().when(stockService.getStock(STOCK)).thenReturn(stock(1));
         lenient().when(bizNoGenerator.dealNo()).thenAnswer(inv -> "D" + dealNoCounter.incrementAndGet());
     }

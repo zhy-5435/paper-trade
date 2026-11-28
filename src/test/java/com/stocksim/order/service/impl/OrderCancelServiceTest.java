@@ -129,6 +129,11 @@ class OrderCancelServiceTest {
         return o;
     }
 
+    private void stubOrder(TradeOrder order) {
+        lenient().when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        lenient().when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
+    }
+
     private void addBuyToBook() {
         book.add(new BookOrder(1L, "O1", 2L, STOCK, 1, new BigDecimal("10.00"), 200L, LocalDateTime.now()));
     }
@@ -137,7 +142,7 @@ class OrderCancelServiceTest {
     void B2_挂单无成交撤单_状态4解冻C4零残留() {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, 0, "2005.00");
         addBuyToBook();
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         when(dealRecordMapper.sumDealQtyByOrderNo("O1")).thenReturn(0L);
 
         service.cancelByUser(2L, "O1");
@@ -154,7 +159,7 @@ class OrderCancelServiceTest {
     @Test
     void B3_部分成交撤单_状态5解冻精确剩余() {
         TradeOrder order = buyOrder(OrderStateMachine.PARTIAL_FILLED, 100, "1002.50");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         when(dealRecordMapper.sumDealQtyByOrderNo("O1")).thenReturn(100L);
 
         service.cancelByUser(2L, "O1");
@@ -166,7 +171,7 @@ class OrderCancelServiceTest {
     @Test
     void B4_撤已成交订单_3007() {
         TradeOrder order = buyOrder(OrderStateMachine.FILLED, 200, "0.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
 
         assertThatThrownBy(() -> service.cancelByUser(2L, "O1"))
                 .isInstanceOf(BizException.class)
@@ -179,7 +184,7 @@ class OrderCancelServiceTest {
     @Test
     void B4_撤已撤单订单_3007() {
         TradeOrder order = buyOrder(OrderStateMachine.CANCELED, 0, "0.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
 
         assertThatThrownBy(() -> service.cancelByUser(2L, "O1"))
                 .isInstanceOf(BizException.class)
@@ -188,10 +193,25 @@ class OrderCancelServiceTest {
     }
 
     @Test
+    void B4_事务内锁定重读已成交订单_3007() {
+        TradeOrder precheck = buyOrder(OrderStateMachine.PENDING, 0, "2005.00");
+        TradeOrder current = buyOrder(OrderStateMachine.FILLED, 100, "0.00");
+        when(tradeOrderMapper.selectOne(any())).thenReturn(precheck);
+        when(tradeOrderMapper.selectByOrderNoForUpdate("O1")).thenReturn(current);
+
+        assertThatThrownBy(() -> service.cancelByUser(2L, "O1"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode().getCode())
+                .isEqualTo(3007);
+        verify(tradeOrderMapper).selectByOrderNoForUpdate("O1");
+        verifyNoInteractions(accountService, positionService);
+    }
+
+    @Test
     void B5_撤他人订单_1003() {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, 0, "2005.00");
         order.setUserId(3L);
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
 
         assertThatThrownBy(() -> service.cancelByUser(2L, "O1"))
                 .isInstanceOf(BizException.class)
@@ -213,7 +233,7 @@ class OrderCancelServiceTest {
     @Test
     void B6_在途记账窗口撤单_4002不动账() {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, 0, "2005.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         when(dealRecordMapper.sumDealQtyByOrderNo("O1")).thenReturn(100L);
 
         assertThatThrownBy(() -> service.cancelByUser(2L, "O1"))
@@ -227,7 +247,7 @@ class OrderCancelServiceTest {
     @Test
     void 卖单撤单_解冻持仓C5() {
         TradeOrder order = sellOrder(OrderStateMachine.PENDING, 100L);
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         when(dealRecordMapper.sumDealQtyByOrderNo("O2")).thenReturn(0L);
 
         service.cancelByUser(2L, "O2");
@@ -242,7 +262,7 @@ class OrderCancelServiceTest {
     @Test
     void 撤单锁超时_4002且不开事务() throws InterruptedException {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, 0, "2005.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         Lock held = mock(Lock.class);
         when(held.tryLock(3, TimeUnit.SECONDS)).thenReturn(false);
         doReturn(held).when(lockProvider).stockLock(STOCK);
@@ -257,7 +277,7 @@ class OrderCancelServiceTest {
     @Test
     void 撤单锁后端故障_failFast5001() throws InterruptedException {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, 0, "2005.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         Lock held = mock(Lock.class);
         when(held.tryLock(3, TimeUnit.SECONDS)).thenThrow(new RuntimeException("redis down"));
         doReturn(held).when(lockProvider).stockLock(STOCK);
@@ -273,7 +293,7 @@ class OrderCancelServiceTest {
     void 过期撤单成功_状态6类型3操作员空() {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, 0, "1000.00");
         addBuyToBook();
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         when(dealRecordMapper.sumDealQtyByOrderNo("O1")).thenReturn(0L);
 
         boolean expired = service.expireOne("O1", STOCK);
@@ -290,7 +310,7 @@ class OrderCancelServiceTest {
     @Test
     void 过期撤单遇在途_跳过不失败() {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, 0, "1000.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
         when(dealRecordMapper.sumDealQtyByOrderNo("O1")).thenReturn(100L);
 
         boolean expired = service.expireOne("O1", STOCK);
@@ -303,7 +323,7 @@ class OrderCancelServiceTest {
     @Test
     void 过期撤单状态已变_跳过() {
         TradeOrder order = buyOrder(OrderStateMachine.FILLED, 200, "0.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        stubOrder(order);
 
         boolean expired = service.expireOne("O1", STOCK);
 

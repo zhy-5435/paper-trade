@@ -2,7 +2,9 @@ package com.stocksim.mq;
 
 import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.DealContext;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.service.DealFactService;
+import io.micrometer.core.instrument.Timer;
 import org.apache.rocketmq.spring.annotation.RocketMQTransactionListener;
 import org.apache.rocketmq.spring.core.RocketMQLocalTransactionListener;
 import org.apache.rocketmq.spring.core.RocketMQLocalTransactionState;
@@ -29,11 +31,14 @@ public class DealTransactionListener implements RocketMQLocalTransactionListener
     private final DealFactService dealFactService;
     private final MqProperties mqProperties;
     private final MqTestHooks testHooks;
+    private final MatchStats stats;
 
-    public DealTransactionListener(DealFactService dealFactService, MqProperties mqProperties, MqTestHooks testHooks) {
+    public DealTransactionListener(DealFactService dealFactService, MqProperties mqProperties, MqTestHooks testHooks,
+                                   MatchStats stats) {
         this.dealFactService = dealFactService;
         this.mqProperties = mqProperties;
         this.testHooks = testHooks;
+        this.stats = stats;
     }
 
     @Override
@@ -42,18 +47,22 @@ public class DealTransactionListener implements RocketMQLocalTransactionListener
         // 适配器 convertToSpringMessage 给 header 加 rocketmq_ 前缀，须用 PREFIX+常量读取（裸 TAGS/KEYS 取到 null）
         String tag = (String) msg.getHeaders().get(RocketMQHeaders.PREFIX + RocketMQHeaders.TAGS);
         if (mqProperties.getBuyTag().equals(tag)) {
+            Timer.Sample sample = stats.startFactCommit();
+            boolean recorded;
             try {
-                dealFactService.recordDealFact(ctx);
-                // test-mode：落库后一次性 UNKNOWN，模拟 F2（已落库发送不确定）触发回查 COMMIT
-                if (testHooks.consumeUnknownOnce()) {
-                    log.warn("[test-mode] BUY 落库后返回 UNKNOWN, dealNo={}", ctx.dealNo());
-                    return RocketMQLocalTransactionState.UNKNOWN;
-                }
-                return RocketMQLocalTransactionState.COMMIT;
+                recorded = dealFactService.recordDealFact(ctx);
             } catch (Exception e) {
+                stats.recordFactCommit(ctx.dealNo(), sample, "error");
                 log.error("BUY 成交事实落库失败(F1), dealNo={}", ctx.dealNo(), e);
                 return RocketMQLocalTransactionState.ROLLBACK;
             }
+            stats.recordFactCommit(ctx.dealNo(), sample, recorded ? "success" : "duplicate");
+            // test-mode：落库后一次性 UNKNOWN，模拟 F2（已落库发送不确定）触发回查 COMMIT
+            if (testHooks.consumeUnknownOnce()) {
+                log.warn("[test-mode] BUY 落库后返回 UNKNOWN, dealNo={}", ctx.dealNo());
+                return RocketMQLocalTransactionState.UNKNOWN;
+            }
+            return RocketMQLocalTransactionState.COMMIT;
         }
         // SELL：确认成交事实已落库即 COMMIT，否则 ROLLBACK
         return dealFactService.exists(ctx.dealNo())

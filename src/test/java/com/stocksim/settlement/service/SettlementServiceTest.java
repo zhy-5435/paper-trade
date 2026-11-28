@@ -217,7 +217,7 @@ class SettlementServiceTest {
         addBuyToBook();
         stubQuoteCut();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
         when(userPositionMapper.update(any(), any())).thenReturn(2);
 
         SettlementResult result = service.run(D);
@@ -404,7 +404,7 @@ class SettlementServiceTest {
         book.add(new BookOrder(2L, "S1", 3L, STOCK, 2, new BigDecimal("10.00"), 100L, LocalDateTime.now()));
         stubQuoteCut();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
 
         SettlementResult result = service.run(D);
 
@@ -419,7 +419,7 @@ class SettlementServiceTest {
         TradeOrder order = buyOrder(OrderStateMachine.PARTIAL_FILLED, "1002.50");
         stubQuoteCut();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
 
         SettlementResult result = service.run(D);
 
@@ -434,7 +434,7 @@ class SettlementServiceTest {
         TradeOrder reread = buyOrder(OrderStateMachine.FILLED, "0.00");
         stubQuoteCut();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(scanned));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(reread);
+        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(reread);
 
         SettlementResult result = service.run(D);
 
@@ -493,7 +493,7 @@ class SettlementServiceTest {
         addBuyToBook();
         stubQuoteCut();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
         doThrow(new BizException(ErrorCode.SYSTEM_BUSY, "busy")).doNothing()
                 .when(accountService).unfreeze(any(), any(), any(), any());
 
@@ -510,7 +510,7 @@ class SettlementServiceTest {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, "1000.00");
         stubQuoteCut();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
         when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
                 .thenReturn(false, true);
 
@@ -526,7 +526,7 @@ class SettlementServiceTest {
         TradeOrder order = buyOrder(OrderStateMachine.PENDING, "1000.00");
         addBuyToBook();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(order);
+        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
         doThrow(new BizException(ErrorCode.SYSTEM_BUSY, "busy"))
                 .when(accountService).unfreeze(any(), any(), any(), any());
 

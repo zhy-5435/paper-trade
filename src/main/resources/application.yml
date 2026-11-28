@@ -15,6 +15,9 @@ spring:
     url: jdbc:mysql://localhost:3306/stock_sim?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
     username: root
     password: ${MYSQL_PASSWORD:}
+    hikari:
+      maximum-pool-size: 30
+      minimum-idle: 10
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss.SSS
     time-zone: Asia/Shanghai
@@ -45,10 +48,22 @@ knife4j:
   enable: true
 
 management:
+  metrics:
+    distribution:
+      percentiles:
+        match.accept.latency: 0.50,0.95,0.99
+        match.loop.latency: 0.50,0.95,0.99
+        deal.fact.commit.latency: 0.50,0.95,0.99
+        booking.lag: 0.50,0.95,0.99
+      slo:
+        match.accept.latency: 50ms
+        match.loop.latency: 50ms
+        deal.fact.commit.latency: 100ms
+        booking.lag: 5s
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics
 
 stocksim:
   jwt:
@@ -69,6 +84,18 @@ stocksim:
   deal:
     # 成交回报实现切换：sync|mq（Q11）。M4 起默认 mq；切回 sync 走第一轮同步基线
     notify: mq
+  match:
+    engine: legacy
+    stripes: 4
+    queue-capacity: 10000
+    sweeper-interval-ms: 1000
+    sweeper-batch-size: 500
+    journal:
+      batch-size: 64
+      linger-ms: 2
+      queue-capacity: 4096
+      retry: 1
+    test-mode: false
   cache:
     quote-ttl-ms: 3000
     quote-ttl-jitter-ms: 1000

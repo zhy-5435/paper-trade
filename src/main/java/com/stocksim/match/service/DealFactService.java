@@ -1,10 +1,13 @@
 package com.stocksim.match.service;
 
 import com.stocksim.common.Amounts;
+import com.stocksim.common.BizException;
+import com.stocksim.common.ErrorCode;
 import com.stocksim.common.TradeCalendar;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealRecordMapper;
+import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.stock.service.QuoteService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,12 +26,14 @@ public class DealFactService {
     private final DealRecordMapper dealRecordMapper;
     private final QuoteService quoteService;
     private final DealBookingTaskService bookingTaskService;
+    private final TradeOrderMapper tradeOrderMapper;
 
     public DealFactService(DealRecordMapper dealRecordMapper, QuoteService quoteService,
-                           DealBookingTaskService bookingTaskService) {
+                           DealBookingTaskService bookingTaskService, TradeOrderMapper tradeOrderMapper) {
         this.dealRecordMapper = dealRecordMapper;
         this.quoteService = quoteService;
         this.bookingTaskService = bookingTaskService;
+        this.tradeOrderMapper = tradeOrderMapper;
     }
 
     /** 幂等落成交事实：已存在返回 false（跳过），新落库返回 true。调用方事务内执行（同步 T2 / BUY 执行器 T2'）。 */
@@ -37,6 +42,7 @@ public class DealFactService {
         if (exists(ctx.dealNo())) {
             return false;
         }
+        reserveOpenOrders(ctx.buyerOrderNo(), ctx.sellerOrderNo());
         long qty = ctx.dealQty();
         BigDecimal amount = Amounts.round2(ctx.dealPrice().multiply(BigDecimal.valueOf(qty)));
         DealRecord record = new DealRecord();
@@ -62,5 +68,17 @@ public class DealFactService {
     /** 回查/失败归类只查 DB 不查内存（Q4）：deal_record by deal_no 存在性 */
     public boolean exists(String dealNo) {
         return dealRecordMapper.countByDealNo(dealNo) > 0;
+    }
+
+    /**
+     * 成交事实必须先锁定并确认双方订单仍开放，再插入 deal_record。
+     * 撤单事务反向先锁同一订单行再复查成交事实，两者由 InnoDB 行锁串行化：
+     * 撤单先提交则成交回滚；成交先提交则撤单看到事实并返回 4002。
+     */
+    private void reserveOpenOrders(String buyerOrderNo, String sellerOrderNo) {
+        if (tradeOrderMapper.touchOpenOrder(buyerOrderNo) != 1
+                || tradeOrderMapper.touchOpenOrder(sellerOrderNo) != 1) {
+            throw new BizException(ErrorCode.MATCH_CONFLICT, "订单已终态，成交事实放弃落库");
+        }
     }
 }

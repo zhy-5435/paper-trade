@@ -1,0 +1,22 @@
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 30
+      minimum-idle: 10
+  tomcat:
+    accept-count: 500
+
+stocksim:
+  quote:
+    refresh-interval-ms: 3600000
+  trade:
+    session-check-enabled: false
+  rate-limit:
+    enabled: false
+  match:
+    engine: legacy
+    test-mode: true
+  mq:
+    test-mode: true
+    compensate-interval-ms: 60000
+    compensate-batch-size: 5000

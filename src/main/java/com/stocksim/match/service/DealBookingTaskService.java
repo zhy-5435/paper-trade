@@ -7,6 +7,7 @@ import com.stocksim.common.BizException;
 import com.stocksim.common.BizNoGenerator;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.match.engine.DealContext;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealBookingTaskMapper;
@@ -18,6 +19,8 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
 import java.util.List;
@@ -38,12 +41,14 @@ public class DealBookingTaskService {
     private final DealBookingTaskMapper taskMapper;
     private final DealRecordMapper dealRecordMapper;
     private final FundFlowMapper fundFlowMapper;
+    private final MatchStats stats;
 
     public DealBookingTaskService(DealBookingTaskMapper taskMapper, DealRecordMapper dealRecordMapper,
-                                  FundFlowMapper fundFlowMapper) {
+                                  FundFlowMapper fundFlowMapper, MatchStats stats) {
         this.taskMapper = taskMapper;
         this.dealRecordMapper = dealRecordMapper;
         this.fundFlowMapper = fundFlowMapper;
+        this.stats = stats;
     }
 
     /** 成交事实落库同事务创建买卖两条任务；已存在（重放/补偿回填）直接跳过 */
@@ -69,7 +74,20 @@ public class DealBookingTaskService {
 
     /** 本侧记账成功，与账务同一事务提交（回滚则保持待记账） */
     public void markBooked(String dealNo, boolean buy) {
-        taskMapper.markBooked(dealNo, side(buy));
+        int side = side(buy);
+        if (taskMapper.markBooked(dealNo, side) == 0) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    stats.recordBookingCommitted(dealNo, side);
+                }
+            });
+        } else {
+            stats.recordBookingCommitted(dealNo, side);
+        }
     }
 
     /** 可重试失败：累计尝试次数与原因，状态保持 1 由 MQ 继续重试/补偿兜底 */

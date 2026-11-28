@@ -91,7 +91,7 @@ public class OrderCancelService {
             for (int attempt = 0; attempt < MAX_CAS_RETRY; attempt++) {
                 try {
                     Boolean done = transactionTemplate.execute(status -> {
-                        TradeOrder cur = tradeOrderMapper.selectOne(byOrderNo(orderNo));
+                        TradeOrder cur = tradeOrderMapper.selectByOrderNoForUpdate(orderNo);
                         if (cur == null || !isOpen(cur)) {
                             throw new BizException(ErrorCode.CANCEL_NOT_ALLOWED, "当前状态不允许撤单");
                         }
@@ -146,7 +146,7 @@ public class OrderCancelService {
             for (int attempt = 0; attempt < MAX_CAS_RETRY; attempt++) {
                 try {
                     Integer result = transactionTemplate.execute(status -> {
-                        TradeOrder cur = tradeOrderMapper.selectOne(byOrderNo(orderNo));
+                        TradeOrder cur = tradeOrderMapper.selectByOrderNoForUpdate(orderNo);
                         if (cur == null || !isOpen(cur)) {
                             return 0;
                         }

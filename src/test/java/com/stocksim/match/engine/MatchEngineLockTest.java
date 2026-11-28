@@ -34,13 +34,15 @@ class MatchEngineLockTest {
     private LockProvider lockProvider;
     @Mock
     private Lock lock;
+    @Mock
+    private MatchStats stats;
 
     @Test
     void 撮合锁超时留单不回源不撮合() throws InterruptedException {
         when(lockProvider.stockLock("600000")).thenReturn(lock);
         when(lock.tryLock(3, TimeUnit.SECONDS)).thenReturn(false);
         MatchEngine engine = new MatchEngine(tradeOrderMapper, dealRecordMapper, stockService,
-                dealNotify, bizNoGenerator, new DealSeq(), lockProvider);
+                dealNotify, bizNoGenerator, new DealSeq(), lockProvider, stats);
 
         engine.onNewOrder("600000", "B1");
 

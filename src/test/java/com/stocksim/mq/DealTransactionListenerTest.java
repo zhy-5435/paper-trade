@@ -2,6 +2,7 @@ package com.stocksim.mq;
 
 import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.DealContext;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.service.DealFactService;
 import org.apache.rocketmq.spring.core.RocketMQLocalTransactionState;
 import org.apache.rocketmq.spring.support.RocketMQHeaders;
@@ -26,6 +27,8 @@ class DealTransactionListenerTest {
 
     @Mock
     private DealFactService dealFactService;
+    @Mock
+    private MatchStats stats;
 
     private MqProperties mqProperties;
     private MqTestHooks testHooks;
@@ -35,7 +38,7 @@ class DealTransactionListenerTest {
     void setUp() {
         mqProperties = new MqProperties();
         testHooks = new MqTestHooks(mqProperties);
-        listener = new DealTransactionListener(dealFactService, mqProperties, testHooks);
+        listener = new DealTransactionListener(dealFactService, mqProperties, testHooks, stats);
     }
 
     private DealContext ctx() {

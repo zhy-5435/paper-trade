@@ -1,0 +1,50 @@
+package com.stocksim.match.engine;
+
+import com.stocksim.common.properties.MatchProperties;
+import com.stocksim.match.entity.DealBookingTask;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MatchStatsTest {
+
+    @Test
+    void recordsFourLatencyMetricsAndRemovesCompletedDeal() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MatchProperties properties = new MatchProperties();
+        MatchStats stats = new MatchStats(registry, properties);
+
+        stats.recordAccept(stats.startAccept(), true);
+        stats.recordLoop(stats.startLoop());
+        stats.recordFactCommit("D1", stats.startFactCommit(), "success");
+        assertThat(registry.get("match.pending.bookings").gauge().value()).isEqualTo(1);
+
+        stats.recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
+        stats.recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
+        stats.recordBookingCommitted("D1", DealBookingTask.SIDE_SELL);
+
+        assertThat(registry.get("match.accept.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.loop.latency").tags("mode", "legacy").timer().count()).isEqualTo(1);
+        assertThat(registry.get("deal.fact.commit.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "buy").timer().count()).isEqualTo(1);
+        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "sell").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.latency").tags("mode", "legacy", "outcome", "success")
+                .timer().takeSnapshot().percentileValues()).hasSize(3);
+        assertThat(registry.get("match.pending.bookings").gauge().value()).isZero();
+    }
+
+    @Test
+    void duplicateFactDoesNotCreatePendingBooking() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MatchStats stats = new MatchStats(registry, new MatchProperties());
+
+        stats.recordFactCommit("D1", stats.startFactCommit(), "duplicate");
+        stats.recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
+
+        assertThat(registry.get("deal.fact.commit.latency").tags("mode", "legacy", "outcome", "duplicate").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.pending.bookings").gauge().value()).isZero();
+        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "buy").timer().count()).isZero();
+        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "sell").timer().count()).isZero();
+    }
+}

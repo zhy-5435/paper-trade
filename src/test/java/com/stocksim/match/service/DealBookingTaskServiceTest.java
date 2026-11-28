@@ -3,6 +3,7 @@ package com.stocksim.match.service;
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.common.BizException;
 import com.stocksim.match.engine.DealContext;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealBookingTaskMapper;
@@ -15,6 +16,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -40,12 +42,14 @@ class DealBookingTaskServiceTest {
     private DealRecordMapper dealRecordMapper;
     @Mock
     private FundFlowMapper fundFlowMapper;
+    @Mock
+    private MatchStats stats;
 
     private DealBookingTaskService service;
 
     @BeforeEach
     void setUp() {
-        service = new DealBookingTaskService(taskMapper, dealRecordMapper, fundFlowMapper);
+        service = new DealBookingTaskService(taskMapper, dealRecordMapper, fundFlowMapper, stats);
     }
 
     private DealContext ctx() {
@@ -97,6 +101,28 @@ class DealBookingTaskServiceTest {
         service.markBooked("D1", false);
         verify(taskMapper).markBooked("D1", DealBookingTask.SIDE_BUY);
         verify(taskMapper).markBooked("D1", DealBookingTask.SIDE_SELL);
+    }
+
+    @Test
+    void markBookedEmitsOnlyAfterTransactionCommit() {
+        when(taskMapper.markBooked("D1", DealBookingTask.SIDE_BUY)).thenReturn(1);
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            service.markBooked("D1", true);
+            verify(stats, never()).recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
+            TransactionSynchronizationManager.getSynchronizations().get(0).afterCommit();
+            verify(stats).recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void duplicateMarkBookedDoesNotEmit() {
+        when(taskMapper.markBooked("D1", DealBookingTask.SIDE_SELL)).thenReturn(0);
+        service.markBooked("D1", false);
+        verify(stats, never()).recordBookingCommitted("D1", DealBookingTask.SIDE_SELL);
     }
 
     @Test

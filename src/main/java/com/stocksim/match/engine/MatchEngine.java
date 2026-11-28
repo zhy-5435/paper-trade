@@ -16,6 +16,7 @@ import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.util.OrderStateMachine;
 import com.stocksim.stock.dto.StockResponse;
 import com.stocksim.stock.service.StockService;
+import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,10 +49,12 @@ public class MatchEngine {
     private final BizNoGenerator bizNoGenerator;
     private final DealSeq dealSeq;
     private final LockProvider lockProvider;
+    private final MatchStats stats;
 
     public MatchEngine(TradeOrderMapper tradeOrderMapper, DealRecordMapper dealRecordMapper,
                        StockService stockService, DealNotify dealNotify,
-                       BizNoGenerator bizNoGenerator, DealSeq dealSeq, LockProvider lockProvider) {
+                       BizNoGenerator bizNoGenerator, DealSeq dealSeq, LockProvider lockProvider,
+                       MatchStats stats) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.dealRecordMapper = dealRecordMapper;
         this.stockService = stockService;
@@ -59,6 +62,7 @@ public class MatchEngine {
         this.bizNoGenerator = bizNoGenerator;
         this.dealSeq = dealSeq;
         this.lockProvider = lockProvider;
+        this.stats = stats;
     }
 
     /** 启动重建（R1规划§6.7、R2 Q6）：deal_seq 取 DB MAX，未成交完的挂单按 create_time 入盘，不重放记账。
@@ -124,32 +128,37 @@ public class MatchEngine {
     }
 
     private void matchLoop(String stockCode, OrderBook book) {
-        StockResponse stock = stockService.getStock(stockCode);
-        while (true) {
-            BookOrder bid = book.bestBid();
-            BookOrder ask = book.bestAsk();
-            if (bid == null || ask == null) {
-                break;
+        Timer.Sample sample = stats.startLoop();
+        try {
+            StockResponse stock = stockService.getStock(stockCode);
+            while (true) {
+                BookOrder bid = book.bestBid();
+                BookOrder ask = book.bestAsk();
+                if (bid == null || ask == null) {
+                    break;
+                }
+                if (bid.getPrice().compareTo(ask.getPrice()) < 0) {
+                    break;
+                }
+                // P3 自成交防护：同用户买卖不互撮
+                if (bid.getUserId().equals(ask.getUserId())) {
+                    break;
+                }
+                // P9 停牌股不撮合，挂单保留
+                if (stock.status() == null || stock.status() != 1) {
+                    break;
+                }
+                BookOrder resting = earlier(bid, ask);
+                BigDecimal price = resting.getPrice();
+                long qty = Math.min(bid.getRemainQty(), ask.getRemainQty());
+                if (!executeWithRetry(stockCode, price, qty, bid, ask)) {
+                    break;
+                }
+                book.reduce(bid, qty);
+                book.reduce(ask, qty);
             }
-            if (bid.getPrice().compareTo(ask.getPrice()) < 0) {
-                break;
-            }
-            // P3 自成交防护：同用户买卖不互撮
-            if (bid.getUserId().equals(ask.getUserId())) {
-                break;
-            }
-            // P9 停牌股不撮合，挂单保留
-            if (stock.status() == null || stock.status() != 1) {
-                break;
-            }
-            BookOrder resting = earlier(bid, ask);
-            BigDecimal price = resting.getPrice();
-            long qty = Math.min(bid.getRemainQty(), ask.getRemainQty());
-            if (!executeWithRetry(stockCode, price, qty, bid, ask)) {
-                break;
-            }
-            book.reduce(bid, qty);
-            book.reduce(ask, qty);
+        } finally {
+            stats.recordLoop(sample);
         }
     }
 

@@ -73,10 +73,12 @@ class SyncDealNotifyTest {
         FeeCalculator feeCalculator = new FeeCalculator(new TradeProperties());
         DealBookingService bookingService = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper,
                 fundFlowMapper, orderService, accountService, positionService, feeCalculator, bookingTaskService);
-        DealFactService dealFactService = new DealFactService(dealRecordMapper, quoteService, bookingTaskService);
+        DealFactService dealFactService = new DealFactService(dealRecordMapper, quoteService, bookingTaskService,
+                tradeOrderMapper);
         notify = new SyncDealNotify(bookingService, dealFactService);
         lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
                 .thenReturn(true);
+        lenient().when(tradeOrderMapper.touchOpenOrder(any())).thenReturn(1);
     }
 
     private TradeOrder buyOrder(long entrust, long matched, String frozen) {
