@@ -5,6 +5,7 @@ import com.stocksim.common.BizNoGenerator;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.lock.LocalLockProvider;
 import com.stocksim.match.book.BookOrder;
+import com.stocksim.match.dto.OrderDealQty;
 import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.match.notify.DealNotify;
 import com.stocksim.order.entity.TradeOrder;
@@ -91,6 +92,18 @@ class MatchEngineTest {
         order.setStatus(OrderStateMachine.PENDING);
         order.setCreateTime(T0);
         return order;
+    }
+
+    private OrderSnapshot snapshot(long id, String orderNo, long userId, int direction, String price,
+                                   long qty, LocalDateTime createTime) {
+        return new OrderSnapshot(id, orderNo, userId, STOCK, direction, new BigDecimal(price), qty, createTime);
+    }
+
+    private OrderDealQty dealQty(String orderNo, long qty) {
+        OrderDealQty row = new OrderDealQty();
+        row.setOrderNo(orderNo);
+        row.setDealQty(qty);
+        return row;
     }
 
     private DealContext captureSingleDeal() {
@@ -210,6 +223,17 @@ class MatchEngineTest {
     }
 
     @Test
+    void eventSnapshotTriggersMatchWithoutDbReadback() {
+        engine.bookOf(STOCK).add(bookOrder(2, "S1", 2L, 2, "9.90", 100, T0));
+        engine.onNewOrder(snapshot(1, "B1", 1L, 1, "10.10", 100, T0.plusSeconds(1)));
+        DealContext ctx = captureSingleDeal();
+        assertThat(ctx.dealPrice()).isEqualByComparingTo("9.90");
+        assertThat(engine.bookOf(STOCK).size()).isZero();
+        verify(tradeOrderMapper, never()).selectOne(any());
+        verify(dealRecordMapper, never()).sumDealQtyByOrderNo(any());
+    }
+
+    @Test
     void newOrderLoadedFromDbTriggersMatch() {
         engine.bookOf(STOCK).add(bookOrder(2, "S1", 2L, 2, "9.90", 100, T0));
         TradeOrder bid = tradeOrder(1, "B1", 1L, 1, "10.10", 100, 0);
@@ -234,11 +258,11 @@ class MatchEngineTest {
     @Test
     void rebuildInitsSeqAndRestoresOpenOrders() {
         when(dealRecordMapper.selectMaxDealSeq()).thenReturn(50L);
-        TradeOrder buy = tradeOrder(1, "B1", 1L, 1, "10.00", 200, 100);
+        TradeOrder buy = tradeOrder(1, "B1", 1L, 1, "9.80", 200, 100);
         TradeOrder sell = tradeOrder(2, "S1", 2L, 2, "9.90", 100, 0);
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(buy, sell));
-        // Q6：剩余以 deal_record 为权威，买已成交 100 → 剩余 100；卖未成交 → 剩余 100
-        when(dealRecordMapper.sumDealQtyByOrderNo("B1")).thenReturn(100L);
+        // Q6/Q11：一次 GROUP BY 取回双侧成交量；买已成交 100 → 剩余 100；卖未成交 → 剩余 100
+        when(dealRecordMapper.selectOpenOrderDealQty()).thenReturn(List.of(dealQty("B1", 100L)));
         engine.rebuild();
         assertThat(dealSeq.current()).isEqualTo(50);
         assertThat(dealSeq.committed()).isEqualTo(50);
@@ -248,9 +272,24 @@ class MatchEngineTest {
     }
 
     @Test
+    void rebuildTriggersOneMatchPerStock() {
+        when(dealRecordMapper.selectMaxDealSeq()).thenReturn(0L);
+        TradeOrder buy = tradeOrder(1, "B1", 1L, 1, "10.10", 100, 0);
+        TradeOrder sell = tradeOrder(2, "S1", 2L, 2, "9.90", 100, 0);
+        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(buy, sell));
+        when(dealRecordMapper.selectOpenOrderDealQty()).thenReturn(List.of());
+        engine.rebuild();
+        verify(dealNotify, never()).onDeal(any());
+        engine.triggerRebuildMatches();
+        verify(dealNotify, times(1)).onDeal(any());
+        assertThat(engine.bookOf(STOCK).size()).isZero();
+    }
+
+    @Test
     void rebuildWithNoDealsInitsSeqToZero() {
         when(dealRecordMapper.selectMaxDealSeq()).thenReturn(null);
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of());
+        when(dealRecordMapper.selectOpenOrderDealQty()).thenReturn(List.of());
         engine.rebuild();
         assertThat(dealSeq.current()).isZero();
         assertThat(engine.bookOf(STOCK).size()).isZero();

@@ -7,6 +7,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -24,11 +27,22 @@ class LegacyDispatcherTest {
     @Test
     void delegatesLegacyDispatchWithoutChangingBehavior() {
         LegacyDispatcher dispatcher = new LegacyDispatcher(engine, stats);
-        OrderCreatedEvent event = new OrderCreatedEvent("600000", "O1");
+        OrderSnapshot snapshot = new OrderSnapshot(1L, "O1", 2L, "600000", 1,
+                new BigDecimal("10.00"), 100, LocalDateTime.now());
+        OrderCreatedEvent event = new OrderCreatedEvent(snapshot);
 
         dispatcher.dispatch(event);
 
         verify(engine).onOrderCreated(event);
+    }
+
+    @Test
+    void sweepDelegatesToDbAuthoritativeNewOrder() {
+        LegacyDispatcher dispatcher = new LegacyDispatcher(engine, stats);
+
+        dispatcher.dispatchSweep("600000", "O1");
+
+        verify(engine).onNewOrder("600000", "O1");
     }
 
     @Test

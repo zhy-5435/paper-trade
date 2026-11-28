@@ -8,12 +8,17 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDate;
+import java.util.List;
 
 @Mapper
 public interface SettlementBatchMapper extends BaseMapper<SettlementBatch> {
 
     @Select("SELECT * FROM settlement_batch WHERE status = 1 ORDER BY trade_date LIMIT 1")
     SettlementBatch selectOpenBatch();
+
+    /** Q10：Sweeper 日期集合的清算侧来源（成功=2，其余均视为未完成） */
+    @Select("SELECT trade_date FROM settlement_batch WHERE status <> 2")
+    List<LocalDate> selectUnfinishedTradeDates();
 
     @Select("SELECT * FROM settlement_batch WHERE trade_date = #{tradeDate}")
     SettlementBatch selectByTradeDate(@Param("tradeDate") LocalDate tradeDate);

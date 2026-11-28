@@ -16,6 +16,10 @@ class MatchStatsTest {
         MatchStats stats = new MatchStats(registry, properties);
 
         stats.recordAccept(stats.startAccept(), true);
+        stats.recordAcceptPure(stats.startAcceptPure(), true);
+        stats.recordAcceptValidate(stats.startAcceptValidate(), true);
+        stats.recordAcceptAccount(stats.startAcceptAccount(), true);
+        stats.recordAcceptDispatch(stats.startAcceptDispatch(), true);
         stats.recordLoop(stats.startLoop());
         stats.recordFactCommit("D1", stats.startFactCommit(), "success");
         assertThat(registry.get("match.pending.bookings").gauge().value()).isEqualTo(1);
@@ -25,6 +29,10 @@ class MatchStatsTest {
         stats.recordBookingCommitted("D1", DealBookingTask.SIDE_SELL);
 
         assertThat(registry.get("match.accept.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.pure.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.validate.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.account.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.dispatch.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
         assertThat(registry.get("match.loop.latency").tags("mode", "legacy").timer().count()).isEqualTo(1);
         assertThat(registry.get("deal.fact.commit.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
         assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "buy").timer().count()).isEqualTo(1);

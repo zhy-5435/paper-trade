@@ -13,6 +13,8 @@ import com.stocksim.common.TradeCalendar;
 import com.stocksim.common.TradingSession;
 import com.stocksim.common.lock.LockProvider;
 import com.stocksim.common.properties.TradeProperties;
+import com.stocksim.match.engine.MatchStats;
+import com.stocksim.match.engine.OrderSnapshot;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.OrderStatusLog;
@@ -29,15 +31,20 @@ import com.stocksim.stock.dto.QuoteResponse;
 import com.stocksim.stock.dto.StockResponse;
 import com.stocksim.stock.service.QuoteService;
 import com.stocksim.stock.service.StockService;
+import io.micrometer.core.instrument.Timer;
+import org.springframework.core.Ordered;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 
 @Service
@@ -59,13 +66,14 @@ public class OrderServiceImpl implements OrderService {
     private final ApplicationEventPublisher eventPublisher;
     private final LockProvider lockProvider;
     private final OrderStatusLogMapper orderStatusLogMapper;
+    private final MatchStats stats;
 
     public OrderServiceImpl(TradeOrderMapper tradeOrderMapper, StockService stockService, QuoteService quoteService,
                             AccountService accountService, PositionService positionService,
                             FeeCalculator feeCalculator, BizNoGenerator bizNoGenerator,
                             TradeProperties tradeProperties, TransactionTemplate transactionTemplate,
                             ApplicationEventPublisher eventPublisher, LockProvider lockProvider,
-                            OrderStatusLogMapper orderStatusLogMapper) {
+                            OrderStatusLogMapper orderStatusLogMapper, MatchStats stats) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.stockService = stockService;
         this.quoteService = quoteService;
@@ -78,74 +86,138 @@ public class OrderServiceImpl implements OrderService {
         this.eventPublisher = eventPublisher;
         this.lockProvider = lockProvider;
         this.orderStatusLogMapper = orderStatusLogMapper;
+        this.stats = stats;
     }
 
     @Override
     public OrderResponse createOrder(Long userId, CreateOrderRequest request) {
-        TradeOrder existing = findByRequest(userId, request.requestId());
-        if (existing != null) {
-            return toResponse(existing);
-        }
-        if (tradeProperties.isSessionCheckEnabled()
-                && !TradingSession.inSession(LocalDateTime.now(TradeCalendar.ZONE))) {
-            throw new BizException(ErrorCode.NOT_TRADING_SESSION, "非交易时段");
-        }
-        StockResponse stock = stockService.getStock(request.stockCode());
-        if (stock.status() == null || stock.status() != 1) {
-            throw new BizException(ErrorCode.STOCK_SUSPENDED, "股票停牌或退市");
-        }
-        // CAC-03：涨跌停与 trade_date 是下单硬约束，必须读 DB 权威值，不能用会滞后的行情缓存
-        QuoteResponse quote = quoteService.getQuoteAuthoritative(request.stockCode());
-        if (request.price().compareTo(quote.limitUpPrice()) > 0
-                || request.price().compareTo(quote.limitDownPrice()) < 0) {
-            throw new BizException(ErrorCode.PRICE_LIMIT, "委托价超出涨跌停范围");
-        }
-        boolean buy = request.direction() == DIRECTION_BUY;
-        PositionResponse position = buy ? null : positionService.getPosition(userId, request.stockCode());
-        validateLot(request, stock, position);
-        if (!buy) {
-            validateSellPosition(request.quantity(), position);
-        }
-        BigDecimal amount = Amounts.round2(request.price().multiply(BigDecimal.valueOf(request.quantity())));
-        BigDecimal freezeAmount = buy ? amount.add(feeCalculator.buyFeeEstimate(amount)) : BigDecimal.ZERO;
-        AccountResponse account = accountService.getAccount(userId);
-        if (buy && account.availableAmount().compareTo(freezeAmount) < 0) {
-            throw new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足");
-        }
-        if (account.status() == null || account.status() != 1) {
-            throw new BizException(ErrorCode.ACCOUNT_FROZEN, "账户状态异常");
-        }
-        Lock lock = lockProvider.accountLock(userId);
-        boolean acquired;
+        Timer.Sample pure = stats.startAcceptPure();
+        Timer.Sample validate = stats.startAcceptValidate();
+        AtomicBoolean validateDone = new AtomicBoolean();
+        AtomicBoolean pureDone = new AtomicBoolean();
+        AtomicBoolean accountStarted = new AtomicBoolean();
+        AtomicBoolean accountDone = new AtomicBoolean();
+        Timer.Sample account = null;
+        boolean accepted = false;
         try {
-            acquired = lock.tryLock(3, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
-        } catch (RuntimeException e) {
-            throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
-        }
-        if (!acquired) {
-            throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
-        }
-        try {
-            for (int attempt = 0; attempt < MAX_CAS_RETRY; attempt++) {
-                try {
-                    // RR 隔离级别下同事务重读仍是旧快照，CAS 重试必须每次开新事务
-                    return transactionTemplate.execute(status -> doCreateOrder(userId, request, quote, freezeAmount));
-                } catch (DuplicateKeyException e) {
-                    return toResponse(requireByRequest(userId, request.requestId()));
-                } catch (BizException e) {
-                    if (e.getErrorCode() != ErrorCode.SYSTEM_BUSY) {
-                        throw e;
+            TradeOrder existing = findByRequest(userId, request.requestId());
+            if (existing != null) {
+                accepted = true;
+                stopValidate(validate, validateDone, true);
+                return toResponse(existing);
+            }
+            if (tradeProperties.isSessionCheckEnabled()
+                    && !TradingSession.inSession(LocalDateTime.now(TradeCalendar.ZONE))) {
+                throw new BizException(ErrorCode.NOT_TRADING_SESSION, "非交易时段");
+            }
+            StockResponse stock = stockService.getStock(request.stockCode());
+            if (stock.status() == null || stock.status() != 1) {
+                throw new BizException(ErrorCode.STOCK_SUSPENDED, "股票停牌或退市");
+            }
+            // CAC-03：涨跌停与 trade_date 是下单硬约束，必须读 DB 权威值，不能用会滞后的行情缓存
+            QuoteResponse quote = quoteService.getQuoteAuthoritative(request.stockCode());
+            if (request.price().compareTo(quote.limitUpPrice()) > 0
+                    || request.price().compareTo(quote.limitDownPrice()) < 0) {
+                throw new BizException(ErrorCode.PRICE_LIMIT, "委托价超出涨跌停范围");
+            }
+            boolean buy = request.direction() == DIRECTION_BUY;
+            PositionResponse position = buy ? null : positionService.getPosition(userId, request.stockCode());
+            validateLot(request, stock, position);
+            if (!buy) {
+                validateSellPosition(request.quantity(), position);
+            }
+            BigDecimal amount = Amounts.round2(request.price().multiply(BigDecimal.valueOf(request.quantity())));
+            BigDecimal freezeAmount = buy ? amount.add(feeCalculator.buyFeeEstimate(amount)) : BigDecimal.ZERO;
+            AccountResponse accountInfo = accountService.getAccount(userId);
+            if (buy && accountInfo.availableAmount().compareTo(freezeAmount) < 0) {
+                throw new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足");
+            }
+            if (accountInfo.status() == null || accountInfo.status() != 1) {
+                throw new BizException(ErrorCode.ACCOUNT_FROZEN, "账户状态异常");
+            }
+            stopValidate(validate, validateDone, true);
+
+            account = stats.startAcceptAccount();
+            accountStarted.set(true);
+            Timer.Sample accountSample = account;
+            Lock lock = lockProvider.accountLock(userId);
+            boolean acquired;
+            try {
+                acquired = lock.tryLock(3, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
+            } catch (RuntimeException e) {
+                throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
+            }
+            if (!acquired) {
+                throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
+            }
+            try {
+                for (int attempt = 0; attempt < MAX_CAS_RETRY; attempt++) {
+                    try {
+                        // RR 隔离级别下同事务重读仍是旧快照，CAS 重试必须每次开新事务
+                        OrderResponse response = transactionTemplate.execute(status -> {
+                            stopAtCommit(pure, pureDone, accountSample, accountDone);
+                            return doCreateOrder(userId, request, quote, freezeAmount);
+                        });
+                        accepted = true;
+                        return response;
+                    } catch (DuplicateKeyException e) {
+                        accepted = true;
+                        return toResponse(requireByRequest(userId, request.requestId()));
+                    } catch (BizException e) {
+                        if (e.getErrorCode() != ErrorCode.SYSTEM_BUSY) {
+                            throw e;
+                        }
+                        // 账户/持仓 CAS 冲突，换事务重试
                     }
-                    // 账户/持仓 CAS 冲突，换事务重试
+                }
+                throw new BizException(ErrorCode.SYSTEM_BUSY, "下单并发冲突，请重试");
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            if (!validateDone.get()) {
+                stats.recordAcceptValidate(validate, false);
+            }
+            if (!pureDone.get()) {
+                stats.recordAcceptPure(pure, accepted);
+            }
+            if (accountStarted.get() && !accountDone.get()) {
+                stats.recordAcceptAccount(account, accepted);
+            }
+        }
+    }
+
+    private void stopValidate(Timer.Sample validate, AtomicBoolean validateDone, boolean success) {
+        if (validateDone.compareAndSet(false, true)) {
+            stats.recordAcceptValidate(validate, success);
+        }
+    }
+
+    /** 受理段在事务提交瞬间结束，排除 AFTER_COMMIT 同步撮合（纯受理口径） */
+    private void stopAtCommit(Timer.Sample pure, AtomicBoolean pureDone,
+                              Timer.Sample account, AtomicBoolean accountDone) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public int getOrder() {
+                return Ordered.HIGHEST_PRECEDENCE;
+            }
+
+            @Override
+            public void afterCommit() {
+                if (pureDone.compareAndSet(false, true)) {
+                    stats.recordAcceptPure(pure, true);
+                }
+                if (accountDone.compareAndSet(false, true)) {
+                    stats.recordAcceptAccount(account, true);
                 }
             }
-            throw new BizException(ErrorCode.SYSTEM_BUSY, "下单并发冲突，请重试");
-        } finally {
-            lock.unlock();
-        }
+        });
     }
 
     @Override
@@ -221,6 +293,7 @@ public class OrderServiceImpl implements OrderService {
         order.setStatus(OrderStateMachine.PENDING);
         order.setExpireTime(quote.tradeDate().atTime(15, 0));
         order.setSource(1);
+        order.setCreateTime(LocalDateTime.now(TradeCalendar.ZONE));
         if (buy) {
             accountService.freeze(userId, freezeAmount, BizNoGenerator.orderFreezeFund(orderNo), orderNo);
         } else {
@@ -228,7 +301,7 @@ public class OrderServiceImpl implements OrderService {
                     BizNoGenerator.orderFreezePosition(orderNo), orderNo);
         }
         tradeOrderMapper.insert(order);
-        eventPublisher.publishEvent(new OrderCreatedEvent(order.getStockCode(), order.getOrderNo()));
+        eventPublisher.publishEvent(new OrderCreatedEvent(OrderSnapshot.from(order)));
         return toResponse(order);
     }
 

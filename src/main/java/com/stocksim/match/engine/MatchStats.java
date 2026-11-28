@@ -21,6 +21,15 @@ public class MatchStats {
     private static final int BUY = 1;
     private static final int SELL = 2;
     private static final int BOTH = BUY | SELL;
+    private static final Set<String> TIMED_METRICS = Set.of(
+            "match.accept.latency",
+            "match.accept.pure.latency",
+            "match.accept.validate.latency",
+            "match.accept.account.latency",
+            "match.accept.dispatch.latency",
+            "match.loop.latency",
+            "deal.fact.commit.latency",
+            "booking.lag");
 
     private final MeterRegistry registry;
     private final String mode;
@@ -32,8 +41,7 @@ public class MatchStats {
         registry.config().meterFilter(new MeterFilter() {
             @Override
             public DistributionStatisticConfig configure(Meter.Id id, DistributionStatisticConfig config) {
-                if (!Set.of("match.accept.latency", "match.loop.latency",
-                        "deal.fact.commit.latency", "booking.lag").contains(id.getName())) {
+                if (!TIMED_METRICS.contains(id.getName())) {
                     return config;
                 }
                 return DistributionStatisticConfig.builder()
@@ -47,6 +55,10 @@ public class MatchStats {
             }
         });
         timer("match.accept.latency", "下单受理耗时");
+        timer("match.accept.pure.latency", "纯受理耗时（校验+冻结事务，不含提交后派发）");
+        timer("match.accept.validate.latency", "受理校验耗时");
+        timer("match.accept.account.latency", "受理账户锁+冻结事务耗时");
+        timer("match.accept.dispatch.latency", "提交后派发撮合耗时");
         timer("match.loop.latency", "撮合循环耗时");
         timer("deal.fact.commit.latency", "成交事实本地事务提交耗时");
         timer("booking.lag", "事实提交到单侧记账完成延迟");
@@ -63,6 +75,39 @@ public class MatchStats {
 
     public void recordAccept(Timer.Sample sample, boolean success) {
         sample.stop(timer("match.accept.latency", "下单受理耗时", "outcome", success ? "success" : "error"));
+    }
+
+    public Timer.Sample startAcceptPure() {
+        return Timer.start(registry);
+    }
+
+    public void recordAcceptPure(Timer.Sample sample, boolean success) {
+        recordSegment("match.accept.pure.latency", "纯受理耗时（校验+冻结事务，不含提交后派发）",
+                sample, success);
+    }
+
+    public Timer.Sample startAcceptValidate() {
+        return Timer.start(registry);
+    }
+
+    public void recordAcceptValidate(Timer.Sample sample, boolean success) {
+        recordSegment("match.accept.validate.latency", "受理校验耗时", sample, success);
+    }
+
+    public Timer.Sample startAcceptAccount() {
+        return Timer.start(registry);
+    }
+
+    public void recordAcceptAccount(Timer.Sample sample, boolean success) {
+        recordSegment("match.accept.account.latency", "受理账户锁+冻结事务耗时", sample, success);
+    }
+
+    public Timer.Sample startAcceptDispatch() {
+        return Timer.start(registry);
+    }
+
+    public void recordAcceptDispatch(Timer.Sample sample, boolean success) {
+        recordSegment("match.accept.dispatch.latency", "提交后派发撮合耗时", sample, success);
     }
 
     public Timer.Sample startLoop() {
@@ -103,6 +148,10 @@ public class MatchStats {
         if ((completed | bit) == BOTH) {
             pendingBookings.remove(dealNo, stamp);
         }
+    }
+
+    private void recordSegment(String name, String description, Timer.Sample sample, boolean success) {
+        sample.stop(timer(name, description, "outcome", success ? "success" : "error"));
     }
 
     private Timer timer(String name, String description, String... tags) {

@@ -1,6 +1,7 @@
 package com.stocksim.match.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.stocksim.match.dto.OrderDealQty;
 import com.stocksim.match.entity.DealRecord;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -17,6 +18,16 @@ public interface DealRecordMapper extends BaseMapper<DealRecord> {
     @Select("SELECT COALESCE(SUM(deal_qty), 0) FROM deal_record "
             + "WHERE buyer_order_no = #{orderNo} OR seller_order_no = #{orderNo}")
     long sumDealQtyByOrderNo(@Param("orderNo") String orderNo);
+
+    /** Q11：重建时一条 GROUP BY 取回未完结单的双侧成交量，替代逐单 N+1 */
+    @Select("SELECT x.order_no AS order_no, SUM(x.deal_qty) AS deal_qty FROM ("
+            + "SELECT d.buyer_order_no AS order_no, d.deal_qty FROM deal_record d "
+            + "JOIN trade_order o ON o.order_no = d.buyer_order_no AND o.status IN (1, 2) AND o.deleted = 0 "
+            + "UNION ALL "
+            + "SELECT d.seller_order_no AS order_no, d.deal_qty FROM deal_record d "
+            + "JOIN trade_order o ON o.order_no = d.seller_order_no AND o.status IN (1, 2) AND o.deleted = 0"
+            + ") x GROUP BY x.order_no")
+    List<OrderDealQty> selectOpenOrderDealQty();
 
     @Select("SELECT COUNT(1) FROM deal_record WHERE deal_no = #{dealNo}")
     int countByDealNo(@Param("dealNo") String dealNo);

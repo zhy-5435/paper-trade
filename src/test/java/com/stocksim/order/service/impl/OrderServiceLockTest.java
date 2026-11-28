@@ -6,6 +6,7 @@ import com.stocksim.common.BizException;
 import com.stocksim.common.BizNoGenerator;
 import com.stocksim.common.lock.LockProvider;
 import com.stocksim.common.properties.TradeProperties;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.mapper.OrderStatusLogMapper;
 import com.stocksim.order.mapper.TradeOrderMapper;
@@ -59,13 +60,15 @@ class OrderServiceLockTest {
     private OrderStatusLogMapper orderStatusLogMapper;
     @Mock
     private Lock lock;
+    @Mock
+    private MatchStats stats;
 
     @Test
     void 账户锁超时_下单5001且不开事务() throws InterruptedException {
         TradeProperties tradeProperties = new TradeProperties();
         OrderServiceImpl service = new OrderServiceImpl(tradeOrderMapper, stockService, quoteService,
                 accountService, positionService, new FeeCalculator(tradeProperties), bizNoGenerator,
-                tradeProperties, transactionTemplate, eventPublisher, lockProvider, orderStatusLogMapper);
+                tradeProperties, transactionTemplate, eventPublisher, lockProvider, orderStatusLogMapper, stats);
         when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(stockService.getStock("600000")).thenReturn(new StockResponse("600000", "浦发银行", 1, 1,
                 new BigDecimal("10.00"), new BigDecimal("0.10"), 100, 1, LocalDate.of(2020, 1, 1)));

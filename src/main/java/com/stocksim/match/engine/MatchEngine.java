@@ -8,6 +8,7 @@ import com.stocksim.common.lock.LockProvider;
 import com.stocksim.match.book.BookOrder;
 import com.stocksim.match.book.InMemoryOrderBook;
 import com.stocksim.match.book.OrderBook;
+import com.stocksim.match.dto.OrderDealQty;
 import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.match.notify.DealNotify;
 import com.stocksim.order.entity.TradeOrder;
@@ -20,12 +21,17 @@ import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
@@ -41,6 +47,8 @@ public class MatchEngine {
     private static final int MAX_CAS_RETRY = 3;
 
     private final ConcurrentHashMap<String, OrderBook> books = new ConcurrentHashMap<>();
+    /** 重建时按股票记录首笔挂单，等应用就绪（MQ 事务监听已注册）后再触发撮合 */
+    private final Map<String, String> pendingRebuildTriggers = new LinkedHashMap<>();
 
     private final TradeOrderMapper tradeOrderMapper;
     private final DealRecordMapper dealRecordMapper;
@@ -75,27 +83,58 @@ public class MatchEngine {
                 new LambdaQueryWrapper<TradeOrder>()
                         .in(TradeOrder::getStatus, OrderStateMachine.PENDING, OrderStateMachine.PARTIAL_FILLED)
                         .orderByAsc(TradeOrder::getStockCode, TradeOrder::getCreateTime, TradeOrder::getId));
+        Map<String, Long> dealQtyByOrder = new HashMap<>();
+        for (OrderDealQty row : dealRecordMapper.selectOpenOrderDealQty()) {
+            dealQtyByOrder.put(row.getOrderNo(), row.getDealQty() == null ? 0L : row.getDealQty());
+        }
         int restored = 0;
         for (TradeOrder order : openOrders) {
-            BookOrder bookOrder = toBookOrder(order);
+            BookOrder bookOrder = toBookOrder(order, dealQtyByOrder);
             if (bookOrder != null) {
                 bookOf(order.getStockCode()).add(bookOrder);
+                pendingRebuildTriggers.putIfAbsent(order.getStockCode(), order.getOrderNo());
                 restored++;
             }
         }
         log.info("盘口重建完成: 挂单 {} 笔, dealSeq={}", restored, dealSeq.current());
     }
 
+    /** Q11：应用就绪后再触发，避免 Bean 初始化期 BUY 事务消息因 TransactionListener 未注册而误判 F1 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void triggerRebuildMatches() {
+        if (pendingRebuildTriggers.isEmpty()) {
+            return;
+        }
+        Map<String, String> triggers = new LinkedHashMap<>(pendingRebuildTriggers);
+        pendingRebuildTriggers.clear();
+        triggers.forEach(this::onNewOrder);
+    }
+
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onOrderCreated(OrderCreatedEvent event) {
+        Timer.Sample sample = stats.startAcceptDispatch();
+        boolean success = false;
         try {
-            onNewOrder(event.stockCode(), event.orderNo());
+            onNewOrder(event.order().stockCode(), event.order().orderNo(), event.order());
+            success = true;
         } catch (Exception e) {
             log.error("下单提交后撮合异常, orderNo={}", event.orderNo(), e);
+        } finally {
+            stats.recordAcceptDispatch(sample, success);
         }
     }
 
+    /** 事件快照路径：新单 remain=qty，直接入盘，免 order 回读与 Σdeal_qty 查询 */
+    public void onNewOrder(OrderSnapshot snapshot) {
+        onNewOrder(snapshot.stockCode(), snapshot.orderNo(), snapshot);
+    }
+
+    /** DB 权威路径：Sweeper/重启触发时回读订单并重算 remain */
     public void onNewOrder(String stockCode, String orderNo) {
+        onNewOrder(stockCode, orderNo, null);
+    }
+
+    private void onNewOrder(String stockCode, String orderNo, OrderSnapshot snapshot) {
         Lock lock = lockOf(stockCode);
         boolean acquired;
         try {
@@ -112,12 +151,19 @@ public class MatchEngine {
         try {
             OrderBook book = bookOf(stockCode);
             if (!book.contains(orderNo)) {
-                TradeOrder order = tradeOrderMapper.selectOne(
-                        new LambdaQueryWrapper<TradeOrder>().eq(TradeOrder::getOrderNo, orderNo));
-                if (order != null && isOpen(order)) {
-                    BookOrder bookOrder = toBookOrder(order);
+                if (snapshot != null) {
+                    BookOrder bookOrder = toBookOrder(snapshot);
                     if (bookOrder != null) {
                         book.add(bookOrder);
+                    }
+                } else {
+                    TradeOrder order = tradeOrderMapper.selectOne(
+                            new LambdaQueryWrapper<TradeOrder>().eq(TradeOrder::getOrderNo, orderNo));
+                    if (order != null && isOpen(order)) {
+                        BookOrder bookOrder = toBookOrder(order);
+                        if (bookOrder != null) {
+                            book.add(bookOrder);
+                        }
                     }
                 }
             }
@@ -211,6 +257,23 @@ public class MatchEngine {
         }
         return new BookOrder(order.getId(), order.getOrderNo(), order.getUserId(), order.getStockCode(),
                 order.getDirection(), order.getEntrustPrice(), remain, order.getCreateTime());
+    }
+
+    private BookOrder toBookOrder(TradeOrder order, Map<String, Long> dealQtyByOrder) {
+        long remain = order.getEntrustQty() - dealQtyByOrder.getOrDefault(order.getOrderNo(), 0L);
+        if (remain <= 0) {
+            return null;
+        }
+        return new BookOrder(order.getId(), order.getOrderNo(), order.getUserId(), order.getStockCode(),
+                order.getDirection(), order.getEntrustPrice(), remain, order.getCreateTime());
+    }
+
+    private BookOrder toBookOrder(OrderSnapshot snapshot) {
+        if (snapshot.qty() <= 0) {
+            return null;
+        }
+        return new BookOrder(snapshot.orderId(), snapshot.orderNo(), snapshot.userId(), snapshot.stockCode(),
+                snapshot.direction(), snapshot.price(), snapshot.qty(), snapshot.createTime());
     }
 
     public Lock lockOf(String stockCode) {

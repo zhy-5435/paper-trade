@@ -52,11 +52,19 @@ management:
     distribution:
       percentiles:
         match.accept.latency: 0.50,0.95,0.99
+        match.accept.pure.latency: 0.50,0.95,0.99
+        match.accept.validate.latency: 0.50,0.95,0.99
+        match.accept.account.latency: 0.50,0.95,0.99
+        match.accept.dispatch.latency: 0.50,0.95,0.99
         match.loop.latency: 0.50,0.95,0.99
         deal.fact.commit.latency: 0.50,0.95,0.99
         booking.lag: 0.50,0.95,0.99
       slo:
         match.accept.latency: 50ms
+        match.accept.pure.latency: 50ms
+        match.accept.validate.latency: 50ms
+        match.accept.account.latency: 50ms
+        match.accept.dispatch.latency: 50ms
         match.loop.latency: 50ms
         deal.fact.commit.latency: 100ms
         booking.lag: 5s
@@ -117,7 +125,7 @@ stocksim:
     buy-consumer-group: stocksim-buy-consumer
     sell-consumer-group: stocksim-sell-consumer
     max-reconsume-times: 5
-    compensate-interval-ms: 60000
+    compensate-interval-ms: 5000
     # 补偿以 deal_booking_task 为驱动，扫所有待记账任务；单轮扫描/回填上限
     compensate-batch-size: 200
     test-mode: false

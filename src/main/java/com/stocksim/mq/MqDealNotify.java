@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
  * onDeal 正常返回 ⟺ 成交事实已落库（引擎据此扣盘口、推进 dealSeq）；抛 MATCH_CONFLICT ⟺ F1 未落库（引擎换新 dealNo 重试）。
  * F1 未落库（半消息失败/执行器 ROLLBACK）→ 抛 MATCH_CONFLICT；
  * F2 已落库但发送不确定（UNKNOWN/end-ack 失败/SELL 发送失败）→ 不换 dealNo、正常返回，回查 + Q7 补偿兜底。
+ * SELL 使用普通顺序消息（M1），BUY 仍为事务消息。
  */
 @Component
 @ConditionalOnProperty(prefix = "stocksim.deal", name = "notify", havingValue = "mq", matchIfMissing = true)
@@ -54,11 +55,11 @@ public class MqDealNotify implements DealNotify {
             // F1：成交事实未落库，可重试（引擎换新 dealNo/seq）
             throw new BizException(ErrorCode.MATCH_CONFLICT, "成交事实未落库(F1)，待重试");
         }
-        // 成交事实成立：发 SELL。失败不回滚事实、不换 dealNo（F2），缺失消息由回查 + 补偿兜底
+        // 成交事实成立：SELL 走普通顺序消息（M1，order_no 分片键）。失败不回滚事实、不换 dealNo（F2），任务表补偿兜底
         try {
-            producer.sendSell(ctx);
+            producer.resendOrderly(ctx, false);
         } catch (Exception e) {
-            log.warn("SELL 事务消息发送失败(F2), 回查/补偿兜底, dealNo={}", ctx.dealNo(), e);
+            log.warn("SELL 顺序消息发送失败(F2), 任务表/补偿兜底, dealNo={}", ctx.dealNo(), e);
         }
     }
 }

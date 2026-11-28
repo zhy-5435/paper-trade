@@ -22,6 +22,11 @@ public class LegacyDispatcher implements MatchDispatcher {
     }
 
     @Override
+    public void dispatchSweep(String stockCode, String orderNo) {
+        engine.onNewOrder(stockCode, orderNo);
+    }
+
+    @Override
     public boolean contains(String stockCode, String orderNo) {
         return engine.bookOf(stockCode).contains(orderNo);
     }

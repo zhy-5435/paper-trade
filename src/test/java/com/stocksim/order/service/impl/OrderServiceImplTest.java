@@ -8,8 +8,11 @@ import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
 import com.stocksim.common.TradingSession;
 import com.stocksim.common.lock.LocalLockProvider;
+import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.common.properties.TradeProperties;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.order.dto.CreateOrderRequest;
+import com.stocksim.order.event.OrderCreatedEvent;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.OrderStatusLog;
 import com.stocksim.order.entity.TradeOrder;
@@ -29,16 +32,22 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.core.Ordered;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -76,6 +85,8 @@ class OrderServiceImplTest {
     private ApplicationEventPublisher eventPublisher;
     @Mock
     private OrderStatusLogMapper orderStatusLogMapper;
+    @Mock
+    private MatchStats stats;
 
     private TradeProperties tradeProperties;
     private OrderServiceImpl orderService;
@@ -86,7 +97,7 @@ class OrderServiceImplTest {
         FeeCalculator feeCalculator = new FeeCalculator(tradeProperties);
         orderService = new OrderServiceImpl(tradeOrderMapper, stockService, quoteService, accountService,
                 positionService, feeCalculator, bizNoGenerator, tradeProperties, transactionTemplate, eventPublisher,
-                new LocalLockProvider(), orderStatusLogMapper);
+                new LocalLockProvider(), orderStatusLogMapper, stats);
     }
 
     private void txRunsCallback() {
@@ -184,6 +195,66 @@ class OrderServiceImplTest {
         verify(positionService, never()).freeze(any(), any(), anyLong(), any(), any());
         verify(quoteService, never()).getQuote(org.mockito.ArgumentMatchers.anyString());
         verify(quoteService).getQuoteAuthoritative("600000");
+
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        OrderCreatedEvent event = (OrderCreatedEvent) eventCaptor.getValue();
+        assertThat(event.orderNo()).isEqualTo("O1");
+        assertThat(event.stockCode()).isEqualTo("600000");
+        assertThat(event.order().userId()).isEqualTo(2L);
+        assertThat(event.order().direction()).isEqualTo(1);
+        assertThat(event.order().price()).isEqualByComparingTo("10.00");
+        assertThat(event.order().qty()).isEqualTo(100);
+        assertThat(event.order().createTime()).isNotNull();
+    }
+
+    @Test
+    void 纯受理计时在事务提交时结束且早于提交后监听() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MatchStats realStats = new MatchStats(registry, new MatchProperties());
+        OrderServiceImpl service = new OrderServiceImpl(tradeOrderMapper, stockService, quoteService, accountService,
+                positionService, new FeeCalculator(tradeProperties), bizNoGenerator, tradeProperties,
+                transactionTemplate, eventPublisher, new LocalLockProvider(), orderStatusLogMapper, realStats);
+        AtomicBoolean pureRecordedBeforeListener = new AtomicBoolean();
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionSynchronizationManager.initSynchronization();
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public int getOrder() {
+                    return Ordered.LOWEST_PRECEDENCE;
+                }
+
+                @Override
+                public void afterCommit() {
+                    pureRecordedBeforeListener.set(registry.get("match.accept.pure.latency")
+                            .tags("mode", "legacy", "outcome", "success").timer().count() > 0);
+                }
+            });
+            try {
+                TransactionCallback<?> callback = inv.getArgument(0);
+                Object result = callback.doInTransaction(new SimpleTransactionStatus());
+                TransactionSynchronizationUtils.triggerAfterCommit();
+                TransactionSynchronizationUtils.triggerAfterCompletion(
+                        TransactionSynchronization.STATUS_COMMITTED);
+                return result;
+            } finally {
+                TransactionSynchronizationManager.clearSynchronization();
+            }
+        });
+        stubListedStock();
+        when(accountService.getAccount(2L)).thenReturn(account("100000.00", 1));
+        when(tradeOrderMapper.selectOne(any())).thenReturn(null);
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+
+        service.createOrder(2L, buy("r1", "10.00", 100));
+
+        assertThat(pureRecordedBeforeListener).isTrue();
+        assertThat(registry.get("match.accept.validate.latency")
+                .tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.account.latency")
+                .tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.pure.latency")
+                .tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
     }
 
     @Test

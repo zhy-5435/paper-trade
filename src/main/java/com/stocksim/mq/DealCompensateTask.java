@@ -43,7 +43,7 @@ public class DealCompensateTask {
         this.mqProperties = mqProperties;
     }
 
-    @Scheduled(fixedDelayString = "${stocksim.mq.compensate-interval-ms:60000}")
+    @Scheduled(fixedDelayString = "${stocksim.mq.compensate-interval-ms:5000}")
     public void compensate() {
         int limit = mqProperties.getCompensateBatchSize();
         int backfilled = taskService.backfill(limit);
