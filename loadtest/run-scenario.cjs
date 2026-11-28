@@ -12,6 +12,7 @@ if (!/^S[1-4]$/.test(scenario || '') || !Number.isInteger(threads) || threads < 
   throw new Error('usage: node loadtest/run-scenario.cjs S1|S3|S4 threads duration [apache-jmeter-directory]; S2 uses 1 driver thread and 2 users');
 }
 const jmeter = path.resolve(jmeterArg || process.env.JMETER_HOME || 'target/tools/apache-jmeter-5.6.3');
+const matchMode = process.env.MATCH_MODE || 'legacy';
 const jar = path.join(jmeter, 'bin', 'ApacheJMeter.jar');
 if (!fs.existsSync(jar)) throw new Error(`JMeter not found: ${jar}`);
 const jtl = path.join(perfDir, `${scenario}.jtl`);
@@ -80,26 +81,26 @@ async function snapshot() {
     return measured == null ? null : measured * 1000;
   };
   return {
-    acceptSuccessCount: await value('match.accept.latency', ['mode:legacy', 'outcome:success']),
-    acceptErrorCount: await value('match.accept.latency', ['mode:legacy', 'outcome:error']),
-    acceptP50Ms: await percentile('match.accept.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.5']),
-    acceptP95Ms: await percentile('match.accept.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.95']),
-    acceptP99Ms: await percentile('match.accept.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.99']),
-    acceptPureCount: await value('match.accept.pure.latency', ['mode:legacy', 'outcome:success']),
-    acceptPureP50Ms: await percentile('match.accept.pure.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.5']),
-    acceptPureP95Ms: await percentile('match.accept.pure.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.95']),
-    acceptPureP99Ms: await percentile('match.accept.pure.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.99']),
-    acceptValidateP99Ms: await percentile('match.accept.validate.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.99']),
-    acceptAccountP99Ms: await percentile('match.accept.account.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.99']),
-    acceptDispatchP99Ms: await percentile('match.accept.dispatch.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.99']),
-    loopCount: await value('match.loop.latency', ['mode:legacy']),
-    loopP99Ms: await percentile('match.loop.latency.percentile', ['mode:legacy', 'phi:0.99']),
-    factSuccessCount: await value('deal.fact.commit.latency', ['mode:legacy', 'outcome:success']),
-    factP99Ms: await percentile('deal.fact.commit.latency.percentile', ['mode:legacy', 'outcome:success', 'phi:0.99']),
-    bookingBuyCount: await value('booking.lag', ['mode:legacy', 'side:buy']),
-    bookingSellCount: await value('booking.lag', ['mode:legacy', 'side:sell']),
-    bookingBuyP99Ms: await percentile('booking.lag.percentile', ['mode:legacy', 'side:buy', 'phi:0.99']),
-    bookingSellP99Ms: await percentile('booking.lag.percentile', ['mode:legacy', 'side:sell', 'phi:0.99']),
+    acceptSuccessCount: await value('match.accept.latency', [`mode:${matchMode}`, 'outcome:success']),
+    acceptErrorCount: await value('match.accept.latency', [`mode:${matchMode}`, 'outcome:error']),
+    acceptP50Ms: await percentile('match.accept.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.5']),
+    acceptP95Ms: await percentile('match.accept.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.95']),
+    acceptP99Ms: await percentile('match.accept.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.99']),
+    acceptPureCount: await value('match.accept.pure.latency', [`mode:${matchMode}`, 'outcome:success']),
+    acceptPureP50Ms: await percentile('match.accept.pure.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.5']),
+    acceptPureP95Ms: await percentile('match.accept.pure.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.95']),
+    acceptPureP99Ms: await percentile('match.accept.pure.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.99']),
+    acceptValidateP99Ms: await percentile('match.accept.validate.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.99']),
+    acceptAccountP99Ms: await percentile('match.accept.account.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.99']),
+    acceptDispatchP99Ms: await percentile('match.accept.dispatch.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.99']),
+    loopCount: await value('match.loop.latency', [`mode:${matchMode}`]),
+    loopP99Ms: await percentile('match.loop.latency.percentile', [`mode:${matchMode}`, 'phi:0.99']),
+    factSuccessCount: await value('deal.fact.commit.latency', [`mode:${matchMode}`, 'outcome:success']),
+    factP99Ms: await percentile('deal.fact.commit.latency.percentile', [`mode:${matchMode}`, 'outcome:success', 'phi:0.99']),
+    bookingBuyCount: await value('booking.lag', [`mode:${matchMode}`, 'side:buy']),
+    bookingSellCount: await value('booking.lag', [`mode:${matchMode}`, 'side:sell']),
+    bookingBuyP99Ms: await percentile('booking.lag.percentile', [`mode:${matchMode}`, 'side:buy', 'phi:0.99']),
+    bookingSellP99Ms: await percentile('booking.lag.percentile', [`mode:${matchMode}`, 'side:sell', 'phi:0.99']),
     pendingBookings: await value('match.pending.bookings', []),
   };
 }
@@ -167,6 +168,7 @@ async function main() {
   if (!orderGroup || !setupGroup) throw new Error('missing order or setup samples');
   const summary = {
     scenario,
+    matchMode,
     threads,
     durationSeconds: duration,
     requestTps: orderGroup.success / duration,
@@ -221,6 +223,7 @@ main().catch(async (error) => {
   const orderGroup = groups['创建订单'];
   fs.writeFileSync(path.join(perfDir, `${scenario}-summary.json`), JSON.stringify({
     scenario,
+    matchMode,
     threads,
     durationSeconds: duration,
     requestTps: orderGroup?.success / duration || 0,

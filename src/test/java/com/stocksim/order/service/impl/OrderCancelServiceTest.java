@@ -6,11 +6,12 @@ import com.stocksim.common.lock.LocalLockProvider;
 import com.stocksim.common.lock.LockProvider;
 import com.stocksim.match.book.BookOrder;
 import com.stocksim.match.book.InMemoryOrderBook;
-import com.stocksim.match.engine.MatchEngine;
+import com.stocksim.match.engine.MatchDispatcher;
 import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
+import com.stocksim.order.service.OrderCancelCore;
 import com.stocksim.order.service.OrderService;
 import com.stocksim.order.util.OrderStateMachine;
 import com.stocksim.position.service.PositionService;
@@ -38,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -63,7 +65,7 @@ class OrderCancelServiceTest {
     @Mock
     private OrderService orderService;
     @Mock
-    private MatchEngine matchEngine;
+    private MatchDispatcher dispatcher;
     @Mock
     private TransactionTemplate transactionTemplate;
     @Spy
@@ -75,13 +77,17 @@ class OrderCancelServiceTest {
     @BeforeEach
     void setUp() {
         book = new InMemoryOrderBook();
-        service = new OrderCancelService(tradeOrderMapper, dealRecordMapper, accountService,
-                positionService, orderService, matchEngine, transactionTemplate, lockProvider);
+        OrderCancelCore core = new OrderCancelCore(tradeOrderMapper, dealRecordMapper, accountService,
+                positionService, orderService, transactionTemplate);
+        service = new OrderCancelService(tradeOrderMapper, core, dispatcher, lockProvider);
         lenient().when(transactionTemplate.execute(any())).thenAnswer(inv -> {
             TransactionCallback<?> callback = inv.getArgument(0);
             return callback.doInTransaction(new SimpleTransactionStatus());
         });
-        lenient().when(matchEngine.bookOf(any())).thenReturn(book);
+        lenient().doAnswer(inv -> {
+            book.remove(inv.getArgument(1));
+            return null;
+        }).when(dispatcher).removeFromBook(any(), any());
         lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
                 .thenReturn(true);
         lenient().when(orderService.getOrder(anyLong(), any())).thenReturn(response(OrderStateMachine.CANCELED));

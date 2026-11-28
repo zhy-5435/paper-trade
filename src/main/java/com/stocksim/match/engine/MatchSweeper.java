@@ -1,6 +1,8 @@
 package com.stocksim.match.engine;
 
 import com.stocksim.common.properties.MatchProperties;
+import com.stocksim.match.dto.OrderDealQty;
+import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.settlement.mapper.SettlementBatchMapper;
@@ -34,6 +36,7 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
     private final TradeOrderMapper tradeOrderMapper;
     private final StockQuoteMapper stockQuoteMapper;
     private final SettlementBatchMapper settlementBatchMapper;
+    private final DealRecordMapper dealRecordMapper;
     private final MatchDispatcher dispatcher;
     private final MatchProperties properties;
     private final Map<LocalDate, Long> cursors = new HashMap<>();
@@ -41,11 +44,12 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
     private volatile boolean ready;
 
     public MatchSweeper(TradeOrderMapper tradeOrderMapper, StockQuoteMapper stockQuoteMapper,
-                        SettlementBatchMapper settlementBatchMapper, MatchDispatcher dispatcher,
-                        MatchProperties properties) {
+                        SettlementBatchMapper settlementBatchMapper, DealRecordMapper dealRecordMapper,
+                        MatchDispatcher dispatcher, MatchProperties properties) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.stockQuoteMapper = stockQuoteMapper;
         this.settlementBatchMapper = settlementBatchMapper;
+        this.dealRecordMapper = dealRecordMapper;
         this.dispatcher = dispatcher;
         this.properties = properties;
     }
@@ -104,11 +108,14 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
         }
         dateIndex = (dateIndex + Math.max(examined, 1)) % dates.size();
         if (scanned > 0) {
-            log.debug("撮合兜底完成: 扫描 {} 笔, 触发 {} 股, 游标日期数 {}", scanned, triggered, cursors.size());
+            log.debug("撮合兜底完成: 扫描 {} 笔, 触发 {} 条命令, 游标日期数 {}", scanned, triggered, cursors.size());
         }
     }
 
     private int dispatchByStock(List<TradeOrder> candidates) {
+        if (dispatcher.usesRegistry()) {
+            return dispatchRegistryAware(candidates);
+        }
         Map<String, TradeOrder> firstByStock = new LinkedHashMap<>();
         for (TradeOrder order : candidates) {
             firstByStock.putIfAbsent(order.getStockCode(), order);
@@ -123,6 +130,46 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
                 continue;
             }
             triggered++;
+        }
+        return triggered;
+    }
+
+    private int dispatchRegistryAware(List<TradeOrder> candidates) {
+        Set<String> stockCodes = new TreeSet<>();
+        List<TradeOrder> missing = new ArrayList<>();
+        for (TradeOrder order : candidates) {
+            stockCodes.add(order.getStockCode());
+            if (!dispatcher.contains(order.getStockCode(), order.getOrderNo())) {
+                missing.add(order);
+            }
+        }
+        Map<String, Long> dealQtyByOrder = new HashMap<>();
+        if (!missing.isEmpty()) {
+            List<String> orderNos = missing.stream().map(TradeOrder::getOrderNo).toList();
+            for (OrderDealQty row : dealRecordMapper.selectDealQtyByOrderNos(orderNos)) {
+                dealQtyByOrder.put(row.getOrderNo(), row.getDealQty() == null ? 0L : row.getDealQty());
+            }
+        }
+        int triggered = 0;
+        for (TradeOrder order : missing) {
+            long remain = order.getEntrustQty() - dealQtyByOrder.getOrDefault(order.getOrderNo(), 0L);
+            if (remain <= 0) {
+                continue;
+            }
+            try {
+                dispatcher.dispatchSweep(OrderSnapshot.from(order, remain));
+                triggered++;
+            } catch (Exception e) {
+                log.warn("Sweeper 快照补触发失败, stockCode={}, orderNo={}",
+                        order.getStockCode(), order.getOrderNo(), e);
+            }
+        }
+        for (String stockCode : stockCodes) {
+            try {
+                dispatcher.tick(stockCode);
+            } catch (Exception e) {
+                log.warn("Sweeper Tick 失败, stockCode={}", stockCode, e);
+            }
         }
         return triggered;
     }

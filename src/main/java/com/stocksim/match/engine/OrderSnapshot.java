@@ -10,8 +10,12 @@ public record OrderSnapshot(long orderId, String orderNo, Long userId, String st
                             int direction, BigDecimal price, long qty, LocalDateTime createTime) {
 
     public static OrderSnapshot from(TradeOrder order) {
+        return from(order, order.getEntrustQty());
+    }
+
+    public static OrderSnapshot from(TradeOrder order, long remain) {
         long orderId = order.getId() == null ? 0L : order.getId();
         return new OrderSnapshot(orderId, order.getOrderNo(), order.getUserId(), order.getStockCode(),
-                order.getDirection(), order.getEntrustPrice(), order.getEntrustQty(), order.getCreateTime());
+                order.getDirection(), order.getEntrustPrice(), remain, order.getCreateTime());
     }
 }

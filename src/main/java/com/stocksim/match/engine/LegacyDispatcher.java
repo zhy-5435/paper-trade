@@ -18,7 +18,7 @@ public class LegacyDispatcher implements MatchDispatcher {
 
     @Override
     public void dispatch(OrderCreatedEvent event) {
-        engine.onOrderCreated(event);
+        engine.onNewOrder(event.order());
     }
 
     @Override
@@ -29,6 +29,11 @@ public class LegacyDispatcher implements MatchDispatcher {
     @Override
     public boolean contains(String stockCode, String orderNo) {
         return engine.bookOf(stockCode).contains(orderNo);
+    }
+
+    @Override
+    public void removeFromBook(String stockCode, String orderNo) {
+        engine.bookOf(stockCode).remove(orderNo);
     }
 
     @Override

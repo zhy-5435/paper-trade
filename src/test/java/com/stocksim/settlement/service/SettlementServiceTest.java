@@ -12,10 +12,11 @@ import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.lock.LocalLockProvider;
 import com.stocksim.match.book.BookOrder;
 import com.stocksim.match.book.InMemoryOrderBook;
-import com.stocksim.match.engine.MatchEngine;
+import com.stocksim.match.engine.MatchDispatcher;
 import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
+import com.stocksim.order.service.OrderCancelCore;
 import com.stocksim.order.service.OrderService;
 import com.stocksim.order.service.impl.OrderCancelService;
 import com.stocksim.order.util.OrderStateMachine;
@@ -55,6 +56,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -86,7 +88,7 @@ class SettlementServiceTest {
     @Mock
     private OrderService orderService;
     @Mock
-    private MatchEngine matchEngine;
+    private MatchDispatcher dispatcher;
     @Mock
     private TransactionTemplate transactionTemplate;
     @Mock
@@ -109,16 +111,20 @@ class SettlementServiceTest {
     @BeforeEach
     void setUp() {
         book = new InMemoryOrderBook();
-        OrderCancelService cancelService = new OrderCancelService(tradeOrderMapper, dealRecordMapper,
-                accountService, positionService, orderService, matchEngine, transactionTemplate,
-                new LocalLockProvider());
+        OrderCancelCore core = new OrderCancelCore(tradeOrderMapper, dealRecordMapper,
+                accountService, positionService, orderService, transactionTemplate);
+        OrderCancelService cancelService = new OrderCancelService(tradeOrderMapper, core,
+                dispatcher, new LocalLockProvider());
         service = new SettlementService(tradeOrderMapper, stockQuoteMapper, stockInfoMapper,
                 userPositionMapper, cacheClient, new LocalLockProvider(), cancelService, batchMapper);
         lenient().when(transactionTemplate.execute(any())).thenAnswer(inv -> {
             TransactionCallback<?> callback = inv.getArgument(0);
             return callback.doInTransaction(new SimpleTransactionStatus());
         });
-        lenient().when(matchEngine.bookOf(any())).thenReturn(book);
+        lenient().doAnswer(inv -> {
+            book.remove(inv.getArgument(1));
+            return null;
+        }).when(dispatcher).removeFromBook(any(), any());
         lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
                 .thenReturn(true);
         lenient().when(dealRecordMapper.sumDealQtyByOrderNo(any())).thenReturn(0L);

@@ -1,6 +1,8 @@
 package com.stocksim.match.engine;
 
 import com.stocksim.common.properties.MatchProperties;
+import com.stocksim.match.dto.OrderDealQty;
+import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.settlement.mapper.SettlementBatchMapper;
@@ -8,15 +10,20 @@ import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -35,6 +42,8 @@ class MatchSweeperTest {
     @Mock
     private SettlementBatchMapper settlementBatchMapper;
     @Mock
+    private DealRecordMapper dealRecordMapper;
+    @Mock
     private MatchDispatcher dispatcher;
 
     private MatchProperties properties;
@@ -45,7 +54,7 @@ class MatchSweeperTest {
         properties = new MatchProperties();
         properties.setSweeperBatchSize(500);
         sweeper = new MatchSweeper(tradeOrderMapper, stockQuoteMapper, settlementBatchMapper,
-                dispatcher, properties);
+                dealRecordMapper, dispatcher, properties);
     }
 
     private TradeOrder order(long id, String orderNo, String stockCode) {
@@ -102,6 +111,62 @@ class MatchSweeperTest {
         sweeper.sweepOnce();
 
         verify(dispatcher, times(1)).dispatchSweep("600000", "O1");
+    }
+
+    private TradeOrder fullOrder(long id, String orderNo, long entrustQty) {
+        TradeOrder o = order(id, orderNo, "600000");
+        o.setUserId(2L);
+        o.setDirection(1);
+        o.setEntrustPrice(new BigDecimal("10.00"));
+        o.setEntrustQty(entrustQty);
+        o.setCreateTime(LocalDateTime.of(2026, 11, 13, 9, 30));
+        return o;
+    }
+
+    private OrderDealQty dealQty(String orderNo, long qty) {
+        OrderDealQty row = new OrderDealQty();
+        row.setOrderNo(orderNo);
+        row.setDealQty(qty);
+        return row;
+    }
+
+    @Test
+    void stripedModeAggregatesOnlyMissingOrdersAndDispatchesEveryPositiveRemain() {
+        when(dispatcher.usesRegistry()).thenReturn(true);
+        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
+        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
+        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))
+                .thenReturn(List.of(fullOrder(1, "O1", 100), fullOrder(2, "O2", 200),
+                        fullOrder(3, "O3", 100)));
+        when(dispatcher.contains("600000", "O1")).thenReturn(true);
+        when(dealRecordMapper.selectDealQtyByOrderNos(List.of("O2", "O3")))
+                .thenReturn(List.of(dealQty("O2", 50), dealQty("O3", 100)));
+
+        sweeper.sweepOnce();
+
+        ArgumentCaptor<OrderSnapshot> captor = ArgumentCaptor.forClass(OrderSnapshot.class);
+        verify(dispatcher).dispatchSweep(captor.capture());
+        assertThat(captor.getValue().orderNo()).isEqualTo("O2");
+        assertThat(captor.getValue().qty()).isEqualTo(150);
+        verify(dispatcher, never()).dispatchSweep("600000", "O3");
+        verify(dispatcher).tick("600000");
+        verify(dealRecordMapper).selectDealQtyByOrderNos(List.of("O2", "O3"));
+    }
+
+    @Test
+    void stripedModeTicksRegisteredStockWithoutAggregation() {
+        when(dispatcher.usesRegistry()).thenReturn(true);
+        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
+        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
+        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))
+                .thenReturn(List.of(fullOrder(1, "O1", 100)));
+        when(dispatcher.contains("600000", "O1")).thenReturn(true);
+
+        sweeper.sweepOnce();
+
+        verifyNoInteractions(dealRecordMapper);
+        verify(dispatcher).tick("600000");
+        verify(dispatcher, never()).dispatchSweep(any(OrderSnapshot.class));
     }
 
     @Test

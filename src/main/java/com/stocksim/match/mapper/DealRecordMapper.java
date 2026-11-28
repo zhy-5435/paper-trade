@@ -29,6 +29,15 @@ public interface DealRecordMapper extends BaseMapper<DealRecord> {
             + ") x GROUP BY x.order_no")
     List<OrderDealQty> selectOpenOrderDealQty();
 
+    @Select("<script>SELECT x.order_no AS order_no, SUM(x.deal_qty) AS deal_qty FROM ("
+            + "SELECT buyer_order_no AS order_no, deal_qty FROM deal_record WHERE buyer_order_no IN "
+            + "<foreach collection='orderNos' item='orderNo' open='(' separator=',' close=')'>#{orderNo}</foreach> "
+            + "UNION ALL "
+            + "SELECT seller_order_no AS order_no, deal_qty FROM deal_record WHERE seller_order_no IN "
+            + "<foreach collection='orderNos' item='orderNo' open='(' separator=',' close=')'>#{orderNo}</foreach>"
+            + ") x GROUP BY x.order_no</script>")
+    List<OrderDealQty> selectDealQtyByOrderNos(@Param("orderNos") List<String> orderNos);
+
     @Select("SELECT COUNT(1) FROM deal_record WHERE deal_no = #{dealNo}")
     int countByDealNo(@Param("dealNo") String dealNo);
 

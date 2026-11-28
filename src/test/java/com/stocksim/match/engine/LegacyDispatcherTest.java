@@ -33,7 +33,7 @@ class LegacyDispatcherTest {
 
         dispatcher.dispatch(event);
 
-        verify(engine).onOrderCreated(event);
+        verify(engine).onNewOrder(snapshot);
     }
 
     @Test
