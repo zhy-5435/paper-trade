@@ -8,6 +8,18 @@ const esc = (value) => String(value)
   .replaceAll('"', '&quot;');
 
 const usersFile = process.argv[3] || 'target/perf/users.csv';
+const scenario = process.env.SCENARIO || 'S1';
+if (!/^S[1-4]$/.test(scenario)) throw new Error('invalid SCENARIO');
+const arrivalRate = Number(process.argv[4] || process.env.ARRIVAL_RATE || 0);
+const rampTime = Number(process.env.RAMP_TIME || 5);
+const threads = Number(process.argv[5] || 200);
+const duration = Number(process.argv[6] || 60);
+if (!Number.isFinite(arrivalRate) || arrivalRate < 0 || !Number.isInteger(rampTime) || rampTime < 0
+  || !Number.isInteger(threads) || threads < 1 || !Number.isInteger(duration) || duration < 1) {
+  throw new Error('invalid ARRIVAL_RATE, RAMP_TIME, threads or duration');
+}
+if (scenario === 'S2' && arrivalRate <= 0) throw new Error('S2 requires a positive ARRIVAL_RATE');
+const s2Loops = Math.max(1, Math.floor(arrivalRate * duration / (2 * threads)));
 const users = fs.readFileSync(usersFile, 'utf8').trim().split(/\r?\n/).slice(1)
   .map((line) => line.split(','));
 if (!users.length || users.some((row) => row.length !== 3)) {
@@ -29,7 +41,7 @@ const sampler = (name, path, body = '') => `
           ${body ? `<elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.name"></stringProp><stringProp name="Argument.value">${esc(body)}</stringProp><stringProp name="Argument.metadata">=</stringProp></elementProp>` : ''}
         </collectionProp>
       </elementProp>
-      <stringProp name="HTTPSampler.domain">localhost</stringProp>
+      <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
       <stringProp name="HTTPSampler.port">8080</stringProp>
       <stringProp name="HTTPSampler.protocol">http</stringProp>
       <stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp>
@@ -42,8 +54,7 @@ const sampler = (name, path, body = '') => `
       <stringProp name="HTTPSampler.response_timeout">30000</stringProp>
     </HTTPSamplerProxy>`;
 
-const headerManager = `
-    <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="请求头" enabled="true">
+const headerManager = `    <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="请求头" enabled="true">
       <collectionProp name="HeaderManager.headers">
         <elementProp name="" elementType="Header"><stringProp name="Header.name">Content-Type</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp>
         <elementProp name="" elementType="Header"><stringProp name="Header.name">Authorization</stringProp><stringProp name="Header.value">Bearer \${TOKEN}</stringProp></elementProp>
@@ -60,22 +71,20 @@ vars.put('SEQ', seq.toString())
 def driverNo = ctx.getThreadNum() + 1
 def userNo = driverNo
 def requestId = null
-def retrying = false
 if (scenario == 'S2') {
-  def pending = vars.get('S2_PENDING')
-  retrying = pending ? true : false
-  if (retrying) {
-    userNo = pending as int
-    requestId = vars.get('S2_PENDING_REQUEST')
+  def pairSeq = (vars.get('S2_PAIR_SEQ') ?: '0') as int
+  def pendingSide = vars.get('S2_PENDING_SIDE') ?: 'buy'
+  requestId = vars.get('S2_REQUEST_ID')
+  def buyNo = (driverNo - 1) * 2 + 1
+  if (requestId) {
+    userNo = buyNo + (pendingSide == 'sell' ? 1 : 0)
   } else {
-    def pairSeq = (vars.get('S2_PAIR_SEQ') ?: '0') as int + 1
+    pairSeq += 1
     vars.put('S2_PAIR_SEQ', pairSeq.toString())
-    userNo = (pairSeq % 2 == 1) ? 1 : 2
-    def orderSeq = (vars.get('S2_ORDER_SEQ') ?: '0') as int + 1
-    vars.put('S2_ORDER_SEQ', orderSeq.toString())
-    requestId = 'RP-M0-S2-' + userNo + '-' + orderSeq
-    vars.put('S2_PENDING', userNo.toString())
-    vars.put('S2_PENDING_REQUEST', requestId)
+    vars.put('S2_PENDING_SIDE', 'buy')
+    userNo = buyNo
+    requestId = 'RP-M6-S2-B' + userNo + '-' + pairSeq
+    vars.put('S2_REQUEST_ID', requestId)
   }
 }
 def username = vars.get('USERNAME_' + userNo)
@@ -105,7 +114,8 @@ if (scenario == 'S1') {
 }
 if (scenario == 'S2') {
   stock = stocks[0]
-  buy = userNo == 1
+  def pendingSide = vars.get('S2_PENDING_SIDE') ?: 'buy'
+  buy = pendingSide == 'buy'
 }
 vars.put('STOCK', stock[0])
 vars.put('DIRECTION', buy ? '1' : '2')
@@ -113,21 +123,6 @@ vars.put('PRICE', buy ? stock[1] : stock[2])
 if (scenario != 'S2') requestId = 'RP-M0-' + scenario + '-' + vars.get('USERNAME') + '-' + seq
 vars.put('REQUEST_ID', requestId)
 def doOrder = true
-if (scenario == 'S2' && !retrying && userNo == 1) {
-  def started = vars.get('S2_START')
-  if (!started) {
-    started = System.nanoTime().toString()
-    vars.put('S2_START', started)
-  }
-  def duration = (vars.get('DURATION') as int)
-  def elapsedSeconds = (System.nanoTime() - (started as long)) / 1000000000D
-  doOrder = elapsedSeconds < duration - Math.min(15D, duration / 4D)
-  if (!doOrder) {
-    vars.put('S2_PENDING', '')
-    // 截止轮不消耗买卖配对序号，避免等待轮之后单独发出卖单。
-    vars.put('S2_PAIR_SEQ', ((vars.get('S2_PAIR_SEQ') as int) - 1).toString())
-  }
-}
 if (scenario == 'S4') {
   def started = props.get('S4_START_NANOS')
   if (started == null) {
@@ -160,6 +155,32 @@ if (scenario == 'S4' && doOrder) {
 vars.put('DO_ORDER', doOrder.toString())
 vars.put('DO_WAIT', (!doOrder).toString())
 vars.put('DO_CANCEL', doCancel.toString())
+vars.put('DO_SELL', 'false')
+return null
+]]></stringProp>
+              <boolProp name="cacheKey">true</boolProp>
+              <stringProp name="TestElement.comments"></stringProp>
+    </JSR223Sampler>`;
+
+const sellSetup = `
+    <JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="构造 S2 卖单" enabled="true">
+      <stringProp name="scriptLanguage">groovy</stringProp>
+      <stringProp name="script"><![CDATA[
+def driverNo = ctx.getThreadNum() + 1
+def userNo = driverNo * 2
+def pairSeq = vars.get('S2_PAIR_SEQ')
+def username = vars.get('USERNAME_' + userNo)
+def token = vars.get('TOKEN_' + userNo)
+def userId = vars.get('USER_ID_' + userNo)
+if (!username || !token || !userId || !pairSeq) throw new IllegalArgumentException('missing S2 seller ' + userNo)
+vars.put('USERNAME', username)
+vars.put('TOKEN', token)
+vars.put('USER_ID', userId)
+vars.put('STOCK', '600000')
+vars.put('DIRECTION', '2')
+vars.put('PRICE', '9.00')
+vars.put('REQUEST_ID', 'RP-M6-S2-S' + userNo + '-' + pairSeq)
+vars.put('S2_PENDING_SIDE', 'sell')
 return null
 ]]></stringProp>
               <boolProp name="cacheKey">true</boolProp>
@@ -181,6 +202,14 @@ if (!(body =~ /${expression}/)) {
 ]]></stringProp>
     </JSR223Assertion>`;
 
+const throughputTimer = arrivalRate > 0 ? `
+    <ConstantThroughputTimer guiclass="TestBeanGUI" testclass="ConstantThroughputTimer" testname="固定到达率" enabled="true">
+      <stringProp name="throughput">${arrivalRate * 60 / threads / (scenario === 'S2' ? 2 : 1)}</stringProp>
+      <intProp name="calcMode">0</intProp>
+    </ConstantThroughputTimer>
+    <hashTree/>` : '';
+
+
 const jmx = `<?xml version="1.0" encoding="UTF-8"?>
 <jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
   <hashTree>
@@ -190,9 +219,10 @@ const jmx = `<?xml version="1.0" encoding="UTF-8"?>
       <boolProp name="TestPlan.serialize_threadgroups">false</boolProp>
       <elementProp name="TestPlan.user_defined_variables" elementType="Arguments">
         <collectionProp name="Arguments.arguments">
-          <elementProp name="SCENARIO" elementType="Argument"><stringProp name="Argument.value">S1</stringProp><stringProp name="Argument.name">SCENARIO</stringProp></elementProp>
-          <elementProp name="THREADS" elementType="Argument"><stringProp name="Argument.value">200</stringProp><stringProp name="Argument.name">THREADS</stringProp></elementProp>
-          <elementProp name="DURATION" elementType="Argument"><stringProp name="Argument.value">60</stringProp><stringProp name="Argument.name">DURATION</stringProp></elementProp>
+          <elementProp name="SCENARIO" elementType="Argument"><stringProp name="Argument.value">${scenario}</stringProp><stringProp name="Argument.name">SCENARIO</stringProp></elementProp>
+          <elementProp name="THREADS" elementType="Argument"><stringProp name="Argument.value">${threads}</stringProp><stringProp name="Argument.name">THREADS</stringProp></elementProp>
+          <elementProp name="DURATION" elementType="Argument"><stringProp name="Argument.value">${duration}</stringProp><stringProp name="Argument.name">DURATION</stringProp></elementProp>
+          <elementProp name="RAMP_TIME" elementType="Argument"><stringProp name="Argument.value">${rampTime}</stringProp><stringProp name="Argument.name">RAMP_TIME</stringProp></elementProp>
           <elementProp name="DO_ORDER" elementType="Argument"><stringProp name="Argument.value">true</stringProp><stringProp name="Argument.name">DO_ORDER</stringProp></elementProp>
           <elementProp name="DO_WAIT" elementType="Argument"><stringProp name="Argument.value">false</stringProp><stringProp name="Argument.name">DO_WAIT</stringProp></elementProp>
           <elementProp name="DO_CANCEL" elementType="Argument"><stringProp name="Argument.value">false</stringProp><stringProp name="Argument.name">DO_CANCEL</stringProp></elementProp>
@@ -205,14 +235,14 @@ ${userVariables}
       <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="legacy 压测线程组" enabled="true">
         <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
         <elementProp name="ThreadGroup.main_controller" elementType="LoopController">
-          <boolProp name="LoopController.continue_forever">true</boolProp>
-          <stringProp name="LoopController.loops">-1</stringProp>
+          <boolProp name="LoopController.continue_forever">${scenario === 'S2' ? 'false' : 'true'}</boolProp>
+          <stringProp name="LoopController.loops">${scenario === 'S2' ? s2Loops : -1}</stringProp>
         </elementProp>
-        <stringProp name="ThreadGroup.num_threads">\${THREADS}</stringProp>
-        <stringProp name="ThreadGroup.ramp_time">15</stringProp>
-        <longProp name="ThreadGroup.duration">\${DURATION}</longProp>
+        <stringProp name="ThreadGroup.num_threads">${threads}</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">${rampTime}</stringProp>
+        <longProp name="ThreadGroup.duration">${duration}</longProp>
         <stringProp name="ThreadGroup.delay">0</stringProp>
-        <boolProp name="ThreadGroup.scheduler">true</boolProp>
+        <boolProp name="ThreadGroup.scheduler">${scenario === 'S2' ? 'false' : 'true'}</boolProp>
       </ThreadGroup>
       <hashTree>
 ${orderSetup}
@@ -225,6 +255,7 @@ ${orderSetup}
           <hashTree>
 ${sampler('创建订单', '/api/orders', orderBody)}
           <hashTree>
+${throughputTimer}
             <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="记录 S2 业务结果" enabled="true">
               <stringProp name="scriptLanguage">groovy</stringProp>
               <stringProp name="script"><![CDATA[
@@ -232,7 +263,12 @@ if (vars.get('SCENARIO') == 'S2') {
   def body = prev.getResponseDataAsString()
   def matcher = body =~ /\\x22code\\x22\\s*:\\s*(\\d+)/
   def code = matcher.find() ? matcher.group(1) : 'UNKNOWN'
-  if (code != '5001') vars.put('S2_PENDING', '')
+  if (code == '0' && vars.get('DIRECTION') == '1') {
+    vars.put('DO_SELL', 'true')
+  } else if (code == '0' && vars.get('DIRECTION') == '2') {
+    vars.remove('S2_REQUEST_ID')
+    vars.put('S2_PENDING_SIDE', 'buy')
+  }
 }
 ]]></stringProp>
             </JSR223PostProcessor>
@@ -251,6 +287,35 @@ ${headerManager}
 ${assertion('下单业务成功', '\\x22code\\x22\\s*:\\s*0')}
             <hashTree/>
           </hashTree>
+          <IfController guiclass="IfControllerGui" testclass="IfController" testname="完成 S2 卖单" enabled="true">
+            <stringProp name="IfController.condition">\${DO_SELL}</stringProp>
+            <boolProp name="IfController.evaluateExpression">false</boolProp>
+            <boolProp name="IfController.useSeparator">true</boolProp>
+          </IfController>
+          <hashTree>
+${sellSetup}
+            <hashTree/>
+${sampler('创建订单', '/api/orders', orderBody)}
+            <hashTree>
+              <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="完成 S2 配对" enabled="true">
+                <stringProp name="scriptLanguage">groovy</stringProp>
+                <stringProp name="script"><![CDATA[
+def body = prev.getResponseDataAsString()
+def matcher = body =~ /\\x22code\\x22\\s*:\\s*(\\d+)/
+def code = matcher.find() ? matcher.group(1) : 'UNKNOWN'
+if (code == '0') {
+  vars.remove('S2_REQUEST_ID')
+  vars.put('S2_PENDING_SIDE', 'buy')
+}
+]]></stringProp>
+              </JSR223PostProcessor>
+              <hashTree/>
+${headerManager}
+              <hashTree/>
+${assertion('卖单业务成功', '\\x22code\\x22\\s*:\\s*0')}
+              <hashTree/>
+            </hashTree>
+          </hashTree>
           <IfController guiclass="IfControllerGui" testclass="IfController" testname="20% 撤单" enabled="true">
             <stringProp name="IfController.condition">\${DO_CANCEL}</stringProp>
             <boolProp name="IfController.evaluateExpression">false</boolProp>
@@ -264,7 +329,6 @@ ${headerManager}
 ${assertion('撤单业务结果可接受', '\\x22code\\x22\\s*:\\s*(0|3007|4002)')}
               <hashTree/>
             </hashTree>
-          </hashTree>
           </hashTree>
           <IfController guiclass="IfControllerGui" testclass="IfController" testname="等待线程组结束" enabled="true">
             <stringProp name="IfController.condition">\${DO_WAIT}</stringProp>
@@ -287,7 +351,6 @@ return null
       </hashTree>
     </hashTree>
   </hashTree>
-</hashTree>
 </jmeterTestPlan>`;
 
 fs.writeFileSync(output, jmx, 'utf8');

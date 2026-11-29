@@ -132,7 +132,22 @@ function restoreOriginals() {
        DELETE FROM sys_operation_log WHERE id>${fs.readFileSync(path.join(perfDir, 'audit-before.txt'), 'utf8').trim()};`);
 }
 
+function assertIsolated() {
+  const occupied = Number(sql(`SELECT
+    (SELECT COUNT(*) FROM sys_user WHERE id BETWEEN ${userIdBase} AND ${userIdMax})
+    + (SELECT COUNT(*) FROM user_account WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax})
+    + (SELECT COUNT(*) FROM user_position WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax})
+    + (SELECT COUNT(*) FROM fund_flow WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax})
+    + (SELECT COUNT(*) FROM position_flow WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax})
+    + (SELECT COUNT(*) FROM trade_order WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax})
+    + (SELECT COUNT(*) FROM deal_booking_task WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax})
+    + (SELECT COUNT(*) FROM stock_info WHERE stock_code IN ('600901','600902','600903'))
+    + (SELECT COUNT(*) FROM stock_quote WHERE stock_code IN ('600901','600902','600903'));`));
+  if (occupied !== 0) throw new Error(`压测保留 ID/股票码已存在 ${occupied} 行，拒绝重置或覆盖`);
+}
+
 function setup() {
+  assertIsolated();
   const hash = sql("SELECT password FROM sys_user WHERE username='user01' LIMIT 1;");
   if (!hash.startsWith('$2')) throw new Error('未找到种子用户密码哈希');
   snapshotOriginals();
@@ -277,9 +292,18 @@ function status() {
     (SELECT COUNT(*) FROM trade_order WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax} AND status IN (2,3,4)) AS terminal_orders,
     (SELECT COUNT(*) FROM deal_record WHERE buyer_user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS deals,
     (SELECT COUNT(*) FROM deal_booking_task WHERE status=1 AND user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS pending_tasks,
-    (SELECT COUNT(*) FROM deal_booking_task WHERE status=3 AND user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS failed_tasks;`);
-  console.log(['orders', 'open_orders', 'terminal_orders', 'deals', 'pending_tasks', 'failed_tasks'].join('\t'));
+    (SELECT COUNT(*) FROM deal_booking_task WHERE status=2 AND user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS booked_tasks,
+    (SELECT COUNT(*) FROM deal_booking_task WHERE status=3 AND user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS failed_tasks,
+    (SELECT COUNT(*) FROM trade_order WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax} AND status=5 AND (frozen_amount<>0 OR frozen_qty<>0)) AS cancel_residual;`);
+  console.log(['orders', 'open_orders', 'terminal_orders', 'deals', 'pending_tasks', 'booked_tasks', 'failed_tasks', 'cancel_residual'].join('\t'));
   console.log(values);
+}
+
+function bookingLags() {
+  const rows = sql(`SELECT t.side,TIMESTAMPDIFF(MICROSECOND,d.deal_time,t.update_time)/1000.0
+    FROM deal_booking_task t JOIN deal_record d ON d.deal_no=t.deal_no
+    WHERE t.status=2 AND t.user_id BETWEEN ${userIdBase} AND ${userIdMax};`);
+  console.log(rows);
 }
 
 function reconcile() {
@@ -311,17 +335,10 @@ function cleanup() {
        DELETE FROM stock_quote WHERE stock_code IN ('600901','600902','600903');
        DELETE FROM stock_info WHERE stock_code IN ('600901','600902','600903') AND stock_name LIKE 'RP压测%';`);
   restoreOriginals();
-  sql(`UPDATE stock_quote q JOIN stock_info s ON s.stock_code=q.stock_code
-       SET q.trade_date=CURDATE(),q.pre_close_price=s.issue_price,q.open_price=NULL,q.latest_price=s.issue_price,
-           q.high_price=NULL,q.low_price=NULL,q.limit_up_price=ROUND(s.issue_price*(1+s.price_limit_ratio),2),
-           q.limit_down_price=ROUND(s.issue_price*(1-s.price_limit_ratio),2),q.total_volume=0,q.total_amount=0.00,
-           q.change_ratio=0.0000,q.quote_time=NOW(3),q.version=0
-       WHERE q.stock_code IN ('600000','000001','300059','688981','000007');
-       UPDATE sys_user SET last_login_time=NULL,version=0 WHERE username='admin';`);
   console.log('cleanup complete');
 }
 
-const commands = { setup, reset: resetTransactions, tokens, probe, 'probe-start': startProbe, 'probe-wait': waitProbe, status, reconcile, cleanup };
+const commands = { setup, reset: resetTransactions, tokens, probe, 'probe-start': startProbe, 'probe-wait': waitProbe, status, 'booking-lags': bookingLags, reconcile, cleanup };
 const command = process.argv[2];
 if (!commands[command]) throw new Error(`usage: node loadtest/perf-data.cjs ${Object.keys(commands).join('|')}`);
 Promise.resolve(commands[command]()).catch((error) => {
