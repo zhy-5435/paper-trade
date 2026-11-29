@@ -11,9 +11,11 @@ import org.springframework.stereotype.Component;
 
 import java.util.Set;
 import java.util.Map;
+import java.util.Collection;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Component
 public class MatchStats {
@@ -29,11 +31,16 @@ public class MatchStats {
             "match.accept.dispatch.latency",
             "match.loop.latency",
             "deal.fact.commit.latency",
-            "booking.lag");
+            "booking.lag",
+            "booking.delivery.latency",
+            "booking.queue.lag",
+            "booking.processing.latency",
+            "booking.retry.backoff");
 
     private final MeterRegistry registry;
     private final String mode;
     private final ConcurrentHashMap<String, CommitStamp> pendingBookings = new ConcurrentHashMap<>();
+    private final ThreadLocal<BookingAttempt> currentAttempt = new ThreadLocal<>();
 
     public MatchStats(MeterRegistry registry, MatchProperties properties) {
         this.registry = registry;
@@ -64,6 +71,14 @@ public class MatchStats {
         timer("booking.lag", "事实提交到单侧记账完成延迟");
         timer("booking.lag", "事实提交到单侧记账完成延迟", "side", "buy");
         timer("booking.lag", "事实提交到单侧记账完成延迟", "side", "sell");
+        timer("booking.delivery.latency", "消息投递提交耗时", "side", "buy");
+        timer("booking.delivery.latency", "消息投递提交耗时", "side", "sell");
+        timer("booking.queue.lag", "消息发送到首次消费的排队延迟", "side", "buy");
+        timer("booking.queue.lag", "消息发送到首次消费的排队延迟", "side", "sell");
+        timer("booking.processing.latency", "单侧记账处理耗时", "side", "buy");
+        timer("booking.processing.latency", "单侧记账处理耗时", "side", "sell");
+        timer("booking.retry.backoff", "重试挂起与补偿等待耗时", "side", "buy");
+        timer("booking.retry.backoff", "重试挂起与补偿等待耗时", "side", "sell");
         Gauge.builder("match.pending.bookings", pendingBookings, Map::size)
                 .description("等待双侧记账完成的成交数")
                 .register(registry);
@@ -124,9 +139,67 @@ public class MatchStats {
 
     public void recordFactCommit(String dealNo, Timer.Sample sample, String outcome) {
         if ("success".equals(outcome)) {
-            pendingBookings.putIfAbsent(dealNo, new CommitStamp(System.nanoTime()));
+            registerPendingFact(dealNo);
         }
         sample.stop(timer("deal.fact.commit.latency", "成交事实本地事务提交耗时", "outcome", outcome));
+    }
+
+    public void recordFactCommitBatch(Collection<String> dealNos, Timer.Sample sample, String outcome) {
+        if ("success".equals(outcome) || "duplicate".equals(outcome)) {
+            for (String dealNo : dealNos) {
+                registerPendingFact(dealNo);
+            }
+        }
+        sample.stop(timer("deal.fact.commit.latency", "成交事实本地事务提交耗时", "outcome", outcome));
+    }
+
+    private void registerPendingFact(String dealNo) {
+        pendingBookings.putIfAbsent(dealNo, new CommitStamp(dealNo));
+    }
+
+    public void recordBookingSendStarted(String dealNo, int side, long startedAtNanos) {
+        CommitStamp stamp = pendingBookings.get(dealNo);
+        if (stamp != null) {
+            stamp.side(side).sendStartedAt.compareAndSet(0, startedAtNanos);
+        }
+    }
+
+    public void recordBookingSendFinished(String dealNo, int side, long startedAtNanos) {
+        CommitStamp stamp = pendingBookings.get(dealNo);
+        if (stamp == null) {
+            return;
+        }
+        long elapsed = Math.max(0, System.nanoTime() - startedAtNanos);
+        SideStamp sideStamp = stamp.side(side);
+        if (sideStamp.sendStartedAt.get() == startedAtNanos) {
+            sideStamp.deliveryNanos.compareAndSet(0, elapsed);
+        }
+        timer("booking.delivery.latency", "消息投递提交耗时", "side", sideName(side))
+                .record(elapsed, TimeUnit.NANOSECONDS);
+    }
+
+    public void beginBookingAttempt(String dealNo, int side) {
+        CommitStamp stamp = pendingBookings.get(dealNo);
+        if (stamp == null) {
+            return;
+        }
+        SideStamp sideStamp = stamp.side(side);
+        long now = System.nanoTime();
+        if (sideStamp.firstReceivedAt.compareAndSet(0, now)) {
+            long sentAt = sideStamp.sendStartedAt.get();
+            if (sentAt > 0) {
+                sideStamp.queueNanos.set(Math.max(0, now - sentAt));
+            }
+        }
+        currentAttempt.set(new BookingAttempt(stamp, sideStamp, side, now));
+    }
+
+    public void finishBookingAttempt() {
+        BookingAttempt attempt = currentAttempt.get();
+        currentAttempt.remove();
+        if (attempt != null && !attempt.accounted) {
+            attempt.sideStamp.processingNanos.addAndGet(Math.max(0, System.nanoTime() - attempt.startedAt));
+        }
     }
 
     public void recordBookingCommitted(String dealNo, int side) {
@@ -142,12 +215,43 @@ public class MatchStats {
                 return;
             }
         } while (!stamp.completedSides.compareAndSet(completed, completed | bit));
+        long now = System.nanoTime();
+        long totalLag = now - stamp.committedAt;
         timer("booking.lag", "事实提交到单侧记账完成延迟",
                 "side", side == BUY ? "buy" : "sell")
-                .record(System.nanoTime() - stamp.committedAt, TimeUnit.NANOSECONDS);
+                .record(totalLag, TimeUnit.NANOSECONDS);
+        recordAttemptStages(dealNo, side, now, totalLag);
         if ((completed | bit) == BOTH) {
             pendingBookings.remove(dealNo, stamp);
         }
+    }
+
+    private void recordAttemptStages(String dealNo, int side, long now, long totalLag) {
+        BookingAttempt attempt = currentAttempt.get();
+        if (attempt == null || !dealNo.equals(attempt.stamp.dealNo) || attempt.side != side) {
+            return;
+        }
+        attempt.accounted = true;
+        SideStamp sideStamp = attempt.sideStamp;
+        long processing = sideStamp.processingNanos.addAndGet(Math.max(0, now - attempt.startedAt));
+        String sideName = sideName(side);
+        timer("booking.processing.latency", "单侧记账处理耗时", "side", sideName)
+                .record(processing, TimeUnit.NANOSECONDS);
+        long sentAt = sideStamp.sendStartedAt.get();
+        if (sentAt == 0) {
+            return;
+        }
+        long delivery = sideStamp.deliveryNanos.get();
+        long queue = Math.max(0, sideStamp.queueNanos.get() - delivery);
+        long backoff = Math.max(0, totalLag - processing - delivery - queue);
+        timer("booking.queue.lag", "消息发送到首次消费的排队延迟", "side", sideName)
+                .record(queue, TimeUnit.NANOSECONDS);
+        timer("booking.retry.backoff", "重试挂起与补偿等待耗时", "side", sideName)
+                .record(backoff, TimeUnit.NANOSECONDS);
+    }
+
+    private static String sideName(int side) {
+        return side == BUY ? "buy" : "sell";
     }
 
     private void recordSegment(String name, String description, Timer.Sample sample, boolean success) {
@@ -156,15 +260,47 @@ public class MatchStats {
 
     private Timer timer(String name, String description, String... tags) {
         return Timer.builder(name).description(description).publishPercentileHistogram()
+                .publishPercentiles(0.50, 0.95, 0.99)
                 .tags("mode", mode).tags(tags).register(registry);
     }
 
     private static final class CommitStamp {
+        private final String dealNo;
         private final long committedAt;
         private final AtomicInteger completedSides = new AtomicInteger();
+        private final SideStamp buy = new SideStamp();
+        private final SideStamp sell = new SideStamp();
 
-        private CommitStamp(long committedAt) {
-            this.committedAt = committedAt;
+        private CommitStamp(String dealNo) {
+            this.dealNo = dealNo;
+            this.committedAt = System.nanoTime();
+        }
+
+        private SideStamp side(int side) {
+            return side == BUY ? buy : sell;
+        }
+    }
+
+    private static final class SideStamp {
+        private final AtomicLong sendStartedAt = new AtomicLong();
+        private final AtomicLong deliveryNanos = new AtomicLong();
+        private final AtomicLong firstReceivedAt = new AtomicLong();
+        private final AtomicLong queueNanos = new AtomicLong();
+        private final AtomicLong processingNanos = new AtomicLong();
+    }
+
+    private static final class BookingAttempt {
+        private final CommitStamp stamp;
+        private final SideStamp sideStamp;
+        private final int side;
+        private final long startedAt;
+        private boolean accounted;
+
+        private BookingAttempt(CommitStamp stamp, SideStamp sideStamp, int side, long startedAt) {
+            this.stamp = stamp;
+            this.sideStamp = sideStamp;
+            this.side = side;
+            this.startedAt = startedAt;
         }
     }
 }

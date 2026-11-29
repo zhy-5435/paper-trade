@@ -2,6 +2,7 @@ package com.stocksim.match.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.stocksim.match.entity.DealBookingTask;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -11,6 +12,15 @@ import java.util.List;
 
 @Mapper
 public interface DealBookingTaskMapper extends BaseMapper<DealBookingTask> {
+
+    @Insert("<script>INSERT INTO deal_booking_task "
+            + "(id, deal_no, side, order_no, user_id, status, attempt_count, last_error, "
+            + "last_attempt_time, create_time, update_time) VALUES "
+            + "<foreach collection='tasks' item='t' separator=','>"
+            + "(#{t.id}, #{t.dealNo}, #{t.side}, #{t.orderNo}, #{t.userId}, #{t.status}, "
+            + "#{t.attemptCount}, #{t.lastError}, #{t.lastAttemptTime}, #{t.createTime}, #{t.updateTime})"
+            + "</foreach></script>")
+    int insertBatch(@Param("tasks") List<DealBookingTask> tasks);
 
     @Select("SELECT * FROM deal_booking_task WHERE status = #{status} ORDER BY create_time LIMIT #{limit}")
     List<DealBookingTask> selectByStatus(@Param("status") int status, @Param("limit") int limit);

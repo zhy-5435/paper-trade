@@ -8,7 +8,6 @@ import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.match.book.BookOrder;
 import com.stocksim.match.dto.OrderDealQty;
 import com.stocksim.match.mapper.DealRecordMapper;
-import com.stocksim.match.notify.DealNotify;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.event.OrderCreatedEvent;
@@ -44,7 +43,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     private final TradeOrderMapper tradeOrderMapper;
     private final DealRecordMapper dealRecordMapper;
     private final StockStatusReader stockStatusReader;
-    private final DealNotify dealNotify;
+    private final DealJournal dealJournal;
     private final BizNoGenerator bizNoGenerator;
     private final DealSeq dealSeq;
     private final OrderCancelCore cancelCore;
@@ -52,10 +51,11 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     private final StockMatchWorker[] workers;
     private final Set<String> activeStocks = ConcurrentHashMap.newKeySet();
     private volatile boolean running;
+    private volatile boolean failStopped;
 
     public StripedDispatcher(MatchProperties properties, OrderRegistry registry,
                              TradeOrderMapper tradeOrderMapper, DealRecordMapper dealRecordMapper,
-                             StockStatusReader stockStatusReader, DealNotify dealNotify,
+                             StockStatusReader stockStatusReader, DealJournal dealJournal,
                              BizNoGenerator bizNoGenerator, DealSeq dealSeq,
                              OrderCancelCore cancelCore, MatchStats stats, OpenOrderReader openOrderReader) {
         this.properties = properties;
@@ -63,7 +63,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         this.tradeOrderMapper = tradeOrderMapper;
         this.dealRecordMapper = dealRecordMapper;
         this.stockStatusReader = stockStatusReader;
-        this.dealNotify = dealNotify;
+        this.dealJournal = dealJournal;
         this.bizNoGenerator = bizNoGenerator;
         this.dealSeq = dealSeq;
         this.cancelCore = cancelCore;
@@ -71,8 +71,10 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         this.workers = new StockMatchWorker[properties.getStripes()];
         for (int i = 0; i < workers.length; i++) {
             workers[i] = new StockMatchWorker(i, properties.getQueueCapacity(), registry, stockStatusReader,
-                    dealNotify, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
+                    dealJournal, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
         }
+        dealJournal.setAckSink(this::submitJournalAck);
+        dealJournal.setHaltHandler(this::failStop);
     }
 
     @PostConstruct
@@ -154,6 +156,23 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         }
     }
 
+    boolean submitJournalAck(JournalAckCmd command) {
+        return workers[command.sourceStripe()].submit(command);
+    }
+
+    void failStop(String reason) {
+        if (failStopped) {
+            return;
+        }
+        failStopped = true;
+        running = false;
+        log.error("striped 撮合器 fail-stop: {}", reason);
+        for (StockMatchWorker worker : workers) {
+            worker.submit(new MatchCommand.HaltCmd(MDC.get("traceId")));
+            worker.requestFailStop();
+        }
+    }
+
     @Override
     public boolean contains(String stockCode, String orderNo) {
         return registry.contains(orderNo);
@@ -201,7 +220,26 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
 
     @Override
     public void resume() {
+        if (failStopped) {
+            resumeFromHalt();
+            return;
+        }
         start();
+    }
+
+    private void resumeFromHalt() {
+        if (running) {
+            return;
+        }
+        stopWorkers();
+        rebuild();
+        dealJournal.resumeFromHalt();
+        failStopped = false;
+        start();
+        for (String stockCode : activeStocks) {
+            tick(stockCode);
+        }
+        log.info("striped fail-stop 恢复完成: 重建后恢复撮合, 股票 {} 只", activeStocks.size());
     }
 
     @Override
@@ -211,7 +249,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
 
     @Override
     public void start() {
-        if (running) {
+        if (running || failStopped || !dealJournal.start()) {
             return;
         }
         running = true;
@@ -226,6 +264,11 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
             return;
         }
         running = false;
+        stopWorkers();
+        dealJournal.stop();
+    }
+
+    private void stopWorkers() {
         for (StockMatchWorker worker : workers) {
             worker.requestHalt();
         }
@@ -251,10 +294,14 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         return running;
     }
 
-    int pending() {
-        int pending = 0;
+    boolean isFailStopped() {
+        return failStopped;
+    }
+
+    long pending() {
+        long pending = dealJournal.pending();
         for (StockMatchWorker worker : workers) {
-            pending += worker.outstanding();
+            pending += worker.outstanding() + worker.pendingFactTotal();
         }
         return pending;
     }

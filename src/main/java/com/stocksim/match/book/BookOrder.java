@@ -3,7 +3,7 @@ package com.stocksim.match.book;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
-/** 盘口挂单条目：remainQty 只在记账事务提交成功后由引擎扣减 */
+/** 盘口挂单条目：M3 下 remainQty 在草稿入队后乐观扣减，DB 成交事实才是权威。 */
 public class BookOrder {
 
     private final long orderId;

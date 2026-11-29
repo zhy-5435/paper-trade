@@ -47,6 +47,13 @@ public class MqTestController {
         return Result.ok("armed");
     }
 
+    @Operation(summary = "禁用下一次 striped 成交通知，验证任务补偿闭环")
+    @PostMapping("/notify-disabled-once")
+    public Result<String> notifyDisabledOnce() {
+        testHooks.armNotifyDisabledOnce();
+        return Result.ok("armed");
+    }
+
     @Operation(summary = "手动触发补偿任务（扫所有待记账任务补发，并回填历史成交任务）")
     @PostMapping("/compensate")
     public Result<String> compensate() {

@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * 撮合全局序号：单机 AtomicLong，启动取 DB MAX(deal_seq)（R1规划§6.7）。
  * next() 预分配，记账失败留空洞可接受；commit() 推进已提交水位。
+ * 未提交序号在崩溃重启后可安全复用：草稿从未落库或发消息，uk_deal_seq 只约束已持久化行。
  */
 @Component
 public class DealSeq {

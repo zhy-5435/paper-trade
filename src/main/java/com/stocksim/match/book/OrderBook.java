@@ -12,7 +12,7 @@ public interface OrderBook {
 
     BookOrder bestAsk();
 
-    /** 记账成功后扣减剩余数量，归零自动摘单 */
+    /** 乐观扣减剩余数量，归零自动摘单；M3 的 registry 移除延迟到 Journal Ack */
     void reduce(BookOrder order, long qty);
 
     /** 撤单/过期移除（M7 日切用） */

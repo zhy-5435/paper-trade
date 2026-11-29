@@ -4,7 +4,6 @@ import com.stocksim.common.BizNoGenerator;
 import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.match.dto.OrderDealQty;
 import com.stocksim.match.mapper.DealRecordMapper;
-import com.stocksim.match.notify.DealNotify;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.event.OrderCreatedEvent;
@@ -15,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -26,12 +26,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -50,7 +54,7 @@ class StripedDispatcherTest {
     @Mock
     private StockStatusReader stockStatusReader;
     @Mock
-    private DealNotify dealNotify;
+    private DealJournal dealJournal;
     @Mock
     private BizNoGenerator bizNoGenerator;
     @Mock
@@ -65,6 +69,8 @@ class StripedDispatcherTest {
     private DealSeq dealSeq;
     private StripedDispatcher dispatcher;
     private final AtomicInteger dealNos = new AtomicInteger();
+    private final AtomicReference<DealJournal.AckSink> ackSink = new AtomicReference<>();
+    private final AtomicReference<Consumer<String>> haltHandler = new AtomicReference<>();
 
     @BeforeEach
     void setUp() {
@@ -74,8 +80,17 @@ class StripedDispatcherTest {
         properties.setQueueCapacity(32);
         registry = new OrderRegistry();
         dealSeq = new DealSeq();
-        dispatcher = new StripedDispatcher(properties, registry, tradeOrderMapper, dealRecordMapper,
-                stockStatusReader, dealNotify, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
+        doAnswer(inv -> {
+            ackSink.set(inv.getArgument(0));
+            return null;
+        }).when(dealJournal).setAckSink(any());
+        doAnswer(inv -> {
+            haltHandler.set(inv.getArgument(0));
+            return null;
+        }).when(dealJournal).setHaltHandler(any());
+        lenient().when(dealJournal.start()).thenReturn(true);
+        lenient().when(dealJournal.offer(any())).thenAnswer(inv -> acceptDraft(inv.getArgument(0)));
+        dispatcher = newDispatcher();
         lenient().when(stockStatusReader.isTradable(STOCK)).thenReturn(true);
         lenient().when(bizNoGenerator.dealNo()).thenAnswer(inv -> "D" + dealNos.incrementAndGet());
     }
@@ -93,12 +108,13 @@ class StripedDispatcherTest {
         dispatcher.dispatch(event(2, "S1", 2L, 2, "10.00", 100));
 
         assertThat(awaitIdle()).isTrue();
-        ArgumentCaptor<DealContext> captor = ArgumentCaptor.forClass(DealContext.class);
-        verify(dealNotify).onDeal(captor.capture());
-        assertThat(captor.getValue().dealQty()).isEqualTo(100);
-        assertThat(captor.getValue().dealSeq()).isEqualTo(1);
+        ArgumentCaptor<DealDraft> captor = ArgumentCaptor.forClass(DealDraft.class);
+        verify(dealJournal).offer(captor.capture());
+        assertThat(captor.getValue().context().dealQty()).isEqualTo(100);
+        assertThat(captor.getValue().context().dealSeq()).isEqualTo(1);
         assertThat(registry.contains("B1")).isFalse();
         assertThat(registry.contains("S1")).isFalse();
+        assertThat(dealSeq.committed()).isEqualTo(1);
     }
 
     @Test
@@ -117,18 +133,17 @@ class StripedDispatcherTest {
         dispatcher.onApplicationEvent(null);
 
         assertThat(awaitIdle()).isTrue();
-        ArgumentCaptor<DealContext> captor = ArgumentCaptor.forClass(DealContext.class);
-        verify(dealNotify).onDeal(captor.capture());
-        assertThat(captor.getValue().dealQty()).isEqualTo(70);
-        assertThat(captor.getValue().dealSeq()).isEqualTo(42);
+        ArgumentCaptor<DealDraft> captor = ArgumentCaptor.forClass(DealDraft.class);
+        verify(dealJournal).offer(captor.capture());
+        assertThat(captor.getValue().context().dealQty()).isEqualTo(70);
+        assertThat(captor.getValue().context().dealSeq()).isEqualTo(42);
         assertThat(dealSeq.committed()).isEqualTo(42);
     }
 
     @Test
     void fullQueueFailsCancelFastWithoutInvokingTransactionCore() throws Exception {
         properties.setQueueCapacity(1);
-        dispatcher = new StripedDispatcher(properties, registry, tradeOrderMapper, dealRecordMapper,
-                stockStatusReader, dealNotify, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
+        dispatcher = newDispatcher();
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         doAnswer(inv -> {
@@ -139,19 +154,71 @@ class StripedDispatcherTest {
         startEmpty();
         dispatcher.tick(STOCK);
         assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
-        OrderResponse response = new OrderResponse("B1", STOCK, 1, 1, new BigDecimal("10.00"), 100L,
-                0L, BigDecimal.ZERO, BigDecimal.ZERO, 0L, BigDecimal.ZERO, 4,
-                LocalDate.of(2026, 11, 13), null, null, T0);
-        when(cancelCore.cancel(1L, "B1")).thenReturn(response);
+        OrderResponse response = response();
 
         CompletableFuture<OrderResponse> queued = dispatcher.submitCancel(1L, STOCK, "B1");
         CompletableFuture<OrderResponse> rejected = dispatcher.submitCancel(1L, STOCK, "B1");
+        when(cancelCore.cancel(1L, "B1")).thenReturn(response);
 
         assertThatThrownBy(() -> rejected.get(1, TimeUnit.SECONDS)).hasCauseInstanceOf(RuntimeException.class);
         verify(cancelCore, never()).cancel(1L, "B1");
         release.countDown();
         assertThat(queued.get(2, TimeUnit.SECONDS)).isSameAs(response);
         verify(cancelCore).cancel(1L, "B1");
+    }
+
+    @Test
+    void failStopBroadcastsAndResumeRebuildsBeforeRestarting() {
+        startEmpty();
+        dispatcher.dispatch(event(1, "B1", 1L, 1, "10.00", 100));
+        assertThat(awaitIdle()).isTrue();
+        assertThat(registry.contains("B1")).isTrue();
+
+        haltHandler.get().accept("partial batch");
+        awaitRegistryRemoved("B1");
+
+        assertThat(dispatcher.isFailStopped()).isTrue();
+        assertThat(dispatcher.isRunning()).isFalse();
+        assertThat(registry.contains("B1")).isFalse();
+        verify(dealJournal, never()).resumeFromHalt();
+
+        clearInvocations(dealJournal, dealRecordMapper, tradeOrderMapper);
+        when(dealRecordMapper.selectMaxDealSeq()).thenReturn(7L);
+        when(tradeOrderMapper.selectList(any())).thenReturn(List.of());
+        when(dealRecordMapper.selectOpenOrderDealQty()).thenReturn(List.of());
+
+        dispatcher.resume();
+
+        assertThat(dispatcher.isFailStopped()).isFalse();
+        assertThat(dispatcher.isRunning()).isTrue();
+        InOrder order = inOrder(dealJournal, dealRecordMapper, tradeOrderMapper);
+        order.verify(dealRecordMapper).selectMaxDealSeq();
+        order.verify(tradeOrderMapper).selectList(any());
+        order.verify(dealRecordMapper).selectOpenOrderDealQty();
+        order.verify(dealJournal).resumeFromHalt();
+        order.verify(dealJournal).start();
+    }
+
+    @Test
+    void journalAckUsesWiredSourceStripeSink() {
+        startEmpty();
+        assertThat(ackSink.get()).isNotNull();
+        assertThat(ackSink.get().submit(new JournalAckCmd(1,
+                List.of(new JournalAckCmd.JournalAckLeg("B1", STOCK, 1)), 1, "ack"))).isTrue();
+        assertThat(awaitIdle()).isTrue();
+    }
+
+    private StripedDispatcher newDispatcher() {
+        return new StripedDispatcher(properties, registry, tradeOrderMapper, dealRecordMapper,
+                stockStatusReader, dealJournal, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
+    }
+
+    private boolean acceptDraft(DealDraft draft) {
+        DealContext context = draft.context();
+        return ackSink.get().submit(new JournalAckCmd(draft.sourceStripe(), List.of(
+                new JournalAckCmd.JournalAckLeg(context.buyerOrderNo(), context.stockCode(), context.dealQty()),
+                new JournalAckCmd.JournalAckLeg(context.sellerOrderNo(), context.stockCode(), context.dealQty())),
+                context.dealSeq(), draft.traceId()));
     }
 
     private void startEmpty() {
@@ -168,6 +235,14 @@ class StripedDispatcherTest {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
         return dispatcher.pending() == 0;
+    }
+
+    private void awaitRegistryRemoved(String orderNo) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (registry.contains(orderNo) && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        assertThat(registry.contains(orderNo)).isFalse();
     }
 
     private OrderCreatedEvent event(long id, String orderNo, Long userId, int direction,
@@ -195,5 +270,11 @@ class StripedDispatcherTest {
         row.setOrderNo(orderNo);
         row.setDealQty(qty);
         return row;
+    }
+
+    private OrderResponse response() {
+        return new OrderResponse("B1", STOCK, 1, 1, new BigDecimal("10.00"), 100L,
+                0L, BigDecimal.ZERO, BigDecimal.ZERO, 0L, BigDecimal.ZERO, 4,
+                LocalDate.of(2026, 11, 13), null, null, T0);
     }
 }

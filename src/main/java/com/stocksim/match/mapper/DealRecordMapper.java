@@ -3,6 +3,7 @@ package com.stocksim.match.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.stocksim.match.dto.OrderDealQty;
 import com.stocksim.match.entity.DealRecord;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -11,6 +12,20 @@ import java.util.List;
 
 @Mapper
 public interface DealRecordMapper extends BaseMapper<DealRecord> {
+
+    @Insert("<script>INSERT INTO deal_record "
+            + "(id, deal_no, stock_code, deal_price, deal_qty, deal_amount, buyer_order_no, "
+            + "seller_order_no, buyer_user_id, seller_user_id, deal_seq, deal_time) VALUES "
+            + "<foreach collection='records' item='r' separator=','>"
+            + "(#{r.id}, #{r.dealNo}, #{r.stockCode}, #{r.dealPrice}, #{r.dealQty}, #{r.dealAmount}, "
+            + "#{r.buyerOrderNo}, #{r.sellerOrderNo}, #{r.buyerUserId}, #{r.sellerUserId}, "
+            + "#{r.dealSeq}, #{r.dealTime})</foreach></script>")
+    int insertBatch(@Param("records") List<DealRecord> records);
+
+    @Select("<script>SELECT deal_no FROM deal_record WHERE deal_no IN "
+            + "<foreach collection='dealNos' item='dealNo' open='(' separator=',' close=')'>"
+            + "#{dealNo}</foreach></script>")
+    List<String> selectExistingDealNos(@Param("dealNos") List<String> dealNos);
 
     @Select("SELECT MAX(deal_seq) FROM deal_record")
     Long selectMaxDealSeq();

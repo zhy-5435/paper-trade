@@ -9,7 +9,7 @@ import org.apache.rocketmq.client.producer.LocalTransactionState;
 import org.apache.rocketmq.client.producer.TransactionSendResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 /**
@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
  * SELL 使用普通顺序消息（M1），BUY 仍为事务消息。
  */
 @Component
-@ConditionalOnProperty(prefix = "stocksim.deal", name = "notify", havingValue = "mq", matchIfMissing = true)
+@ConditionalOnExpression("'${stocksim.match.engine:legacy}' == 'legacy' and '${stocksim.deal.notify:mq}' == 'mq'")
 public class MqDealNotify implements DealNotify {
 
     private static final Logger log = LoggerFactory.getLogger(MqDealNotify.class);

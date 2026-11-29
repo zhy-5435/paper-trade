@@ -11,7 +11,7 @@ import org.apache.rocketmq.spring.core.RocketMQLocalTransactionState;
 import org.apache.rocketmq.spring.support.RocketMQHeaders;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.messaging.Message;
 import org.springframework.stereotype.Component;
 
@@ -23,7 +23,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @RocketMQTransactionListener
-@ConditionalOnProperty(prefix = "stocksim.deal", name = "notify", havingValue = "mq", matchIfMissing = true)
+@ConditionalOnExpression("'${stocksim.match.engine:legacy}' == 'legacy' and '${stocksim.deal.notify:mq}' == 'mq'")
 public class DealTransactionListener implements RocketMQLocalTransactionListener {
 
     private static final Logger log = LoggerFactory.getLogger(DealTransactionListener.class);

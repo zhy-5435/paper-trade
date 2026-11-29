@@ -59,6 +59,10 @@ management:
         match.loop.latency: 0.50,0.95,0.99
         deal.fact.commit.latency: 0.50,0.95,0.99
         booking.lag: 0.50,0.95,0.99
+        booking.delivery.latency: 0.50,0.95,0.99
+        booking.queue.lag: 0.50,0.95,0.99
+        booking.processing.latency: 0.50,0.95,0.99
+        booking.retry.backoff: 0.50,0.95,0.99
       slo:
         match.accept.latency: 50ms
         match.accept.pure.latency: 50ms
@@ -68,6 +72,10 @@ management:
         match.loop.latency: 50ms
         deal.fact.commit.latency: 100ms
         booking.lag: 5s
+        booking.delivery.latency: 50ms
+        booking.queue.lag: 50ms
+        booking.processing.latency: 50ms
+        booking.retry.backoff: 5s
   endpoints:
     web:
       exposure:

@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 /**
  * 成交记账消息体（R2规划 Q4/Q5）。普通 POJO 保证 Jackson 可靠序列化/反序列化
  * （rocketmq-spring 转换器仅注册 JavaTimeModule，final record 反序列化不可靠）。
- * keys=dealNo 供事务回查；tag BUY/SELL 区分两侧；order_no 供补偿补发顺序分片。
+ * keys=dealNo 供事务回查；tag BUY/SELL 区分两侧；user_id 供 striped 顺序分片。
  */
 public class DealBookingMessage {
 

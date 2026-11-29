@@ -6,7 +6,7 @@ import java.util.concurrent.CompletableFuture;
 
 public sealed interface MatchCommand permits MatchCommand.NewOrderCmd, MatchCommand.SweepOrderCmd,
         MatchCommand.CancelCmd, MatchCommand.ExpireCmd, MatchCommand.TickCmd, MatchCommand.HaltCmd,
-        MatchCommand.ResumeCmd {
+        MatchCommand.ResumeCmd, JournalAckCmd {
 
     String stockCode();
 

@@ -19,6 +19,7 @@ public class MqTestHooks {
     private final MqProperties mqProperties;
     private final AtomicBoolean consumePaused = new AtomicBoolean(false);
     private final AtomicBoolean unknownOnce = new AtomicBoolean(false);
+    private final AtomicBoolean notifyDisabledOnce = new AtomicBoolean(false);
 
     public MqTestHooks(MqProperties mqProperties) {
         this.mqProperties = mqProperties;
@@ -46,6 +47,16 @@ public class MqTestHooks {
     public void armUnknownOnce() {
         if (mqProperties.isTestMode()) {
             unknownOnce.set(true);
+        }
+    }
+
+    public boolean consumeNotifyDisabledOnce() {
+        return mqProperties.isTestMode() && notifyDisabledOnce.getAndSet(false);
+    }
+
+    public void armNotifyDisabledOnce() {
+        if (mqProperties.isTestMode()) {
+            notifyDisabledOnce.set(true);
         }
     }
 }

@@ -1,6 +1,8 @@
 package com.stocksim.mq;
 
 import com.stocksim.common.properties.MqProperties;
+import com.stocksim.match.engine.MatchStats;
+import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.service.DealBookingService;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.ConsumeMode;
@@ -28,13 +30,15 @@ public class SellDealConsumer implements RocketMQListener<DealBookingMessage>, R
     private final MqTestHooks testHooks;
     private final MqProperties mqProperties;
     private final DealBookingFailureHandler failureHandler;
+    private final MatchStats stats;
 
     public SellDealConsumer(DealBookingService bookingService, MqTestHooks testHooks, MqProperties mqProperties,
-                            DealBookingFailureHandler failureHandler) {
+                            DealBookingFailureHandler failureHandler, MatchStats stats) {
         this.bookingService = bookingService;
         this.testHooks = testHooks;
         this.mqProperties = mqProperties;
         this.failureHandler = failureHandler;
+        this.stats = stats;
     }
 
     @Override
@@ -42,6 +46,7 @@ public class SellDealConsumer implements RocketMQListener<DealBookingMessage>, R
         if (testHooks.isConsumePaused()) {
             throw new IllegalStateException("[test-mode] 卖方消费暂停, dealNo=" + message.getDealNo());
         }
+        stats.beginBookingAttempt(message.getDealNo(), DealBookingTask.SIDE_SELL);
         try {
             bookingService.consumeSell(message.toDealContext());
         } catch (RuntimeException e) {
@@ -49,6 +54,8 @@ public class SellDealConsumer implements RocketMQListener<DealBookingMessage>, R
                 return; // 确定性失败已转人工，停止重试
             }
             throw e;
+        } finally {
+            stats.finishBookingAttempt();
         }
     }
 
