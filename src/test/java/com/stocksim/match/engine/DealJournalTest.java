@@ -147,7 +147,7 @@ class DealJournalTest {
         doAnswer(inv -> {
             events.add("notify");
             return null;
-        }).when(notifier).onDealCommitted(any());
+        }).when(notifier).onDealCommitted(any(), any());
         testHooks.pauseJournal();
         journal.start();
         journal.offer(draft("D1", 1, 0, "B1", "S1", 100));
@@ -175,7 +175,7 @@ class DealJournalTest {
         assertThat(records.getAllValues()).allSatisfy(batch ->
                 assertThat(batch).extracting(DealRecord::getDealNo).containsExactly("D1"));
         verify(dealRecordMapper).selectExistingDealNos(List.of("D1"));
-        verify(notifier).onDealCommitted(any());
+        verify(notifier).onDealCommitted(any(), any());
         assertThat(acks).hasSize(1);
         assertThat(haltReason.get()).isNull();
     }
@@ -187,7 +187,7 @@ class DealJournalTest {
         runSingle(draft("D1", 1, 0, "B1", "S1", 100));
 
         verify(dealRecordMapper).insertBatch(anyList());
-        verify(notifier).onDealCommitted(any());
+        verify(notifier).onDealCommitted(any(), any());
         assertThat(acks).hasSize(1);
         assertThat(haltReason.get()).isNull();
     }
@@ -241,7 +241,7 @@ class DealJournalTest {
 
     @Test
     void notificationFailureDoesNotPreventAck() {
-        doThrow(new IllegalStateException("mq unavailable")).when(notifier).onDealCommitted(any());
+        doThrow(new IllegalStateException("mq unavailable")).when(notifier).onDealCommitted(any(), any());
         runSingle(draft("D1", 1, 0, "B1", "S1", 100));
 
         assertThat(acks).hasSize(1);
@@ -270,11 +270,30 @@ class DealJournalTest {
     }
 
     @Test
+    void stopReleasesPausedAckWithoutFailStopAfterCommit() throws Exception {
+        testHooks.pauseAck();
+        journal.start();
+        assertThat(journal.offer(draft("D1", 1, 0, "B1", "S1", 100))).isTrue();
+        assertThat(testHooks.awaitAckPaused(2_000)).isTrue();
+        verify(dealRecordMapper).insertBatch(anyList());
+
+        long started = System.nanoTime();
+        journal.stop();
+
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(2_000);
+        assertThat(journal.pending()).isZero();
+        assertThat(acks).isEmpty();
+        assertThat(journal.isHalted()).isFalse();
+        assertThat(haltReason.get()).isNull();
+        testHooks.resumeAck();
+    }
+
+    @Test
     void ackBackpressureExhaustionTriggersFailStopAfterCommit() {
         journal.setAckSink(command -> false);
         runSingle(draft("D1", 1, 0, "B1", "S1", 100));
 
-        verify(notifier).onDealCommitted(any());
+        verify(notifier).onDealCommitted(any(), any());
         assertThat(journal.isHalted()).isTrue();
         assertThat(haltReason.get()).contains("Ack 无法送达");
     }

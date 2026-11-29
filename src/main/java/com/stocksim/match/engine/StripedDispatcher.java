@@ -20,6 +20,7 @@ import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
@@ -54,18 +55,21 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     private final DealSeq dealSeq;
     private final OrderCancelCore cancelCore;
     private final MatchStats stats;
+    private final MatchTestHooks testHooks;
     private final StockMatchWorker[] workers;
     private final Set<String> activeStocks = ConcurrentHashMap.newKeySet();
     private volatile boolean running;
     private volatile boolean failStopped;
     private volatile boolean suspended;
     private volatile boolean stopping;
+    private boolean stopped;
 
     public StripedDispatcher(MatchProperties properties, OrderRegistry registry,
                              TradeOrderMapper tradeOrderMapper, DealRecordMapper dealRecordMapper,
                              StockStatusReader stockStatusReader, DealJournal dealJournal,
                              BizNoGenerator bizNoGenerator, DealSeq dealSeq,
-                             OrderCancelCore cancelCore, MatchStats stats, OpenOrderReader openOrderReader) {
+                             OrderCancelCore cancelCore, MatchStats stats, OpenOrderReader openOrderReader,
+                             ObjectProvider<MatchTestHooks> testHooks) {
         this.properties = properties;
         this.registry = registry;
         this.tradeOrderMapper = tradeOrderMapper;
@@ -76,10 +80,11 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         this.dealSeq = dealSeq;
         this.cancelCore = cancelCore;
         this.stats = stats;
+        this.testHooks = testHooks.getIfAvailable();
         this.workers = new StockMatchWorker[properties.getStripes()];
         for (int i = 0; i < workers.length; i++) {
             workers[i] = new StockMatchWorker(i, properties.getQueueCapacity(), registry, stockStatusReader,
-                    dealJournal, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
+                    dealJournal, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader, this.testHooks);
         }
         dealJournal.setAckSink(this::submitJournalAck);
         dealJournal.setHaltHandler(this::failStop);
@@ -110,7 +115,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     }
 
     @PostConstruct
-    public void rebuild() {
+    public synchronized void rebuild() {
         registry.clear();
         activeStocks.clear();
         for (StockMatchWorker worker : workers) {
@@ -205,6 +210,12 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
                 || command instanceof MatchCommand.StatusCmd)) {
             return;
         }
+        if (testHooks != null && (command instanceof MatchCommand.NewOrderCmd
+                || command instanceof MatchCommand.SweepOrderCmd) && testHooks.skipDispatch()) {
+            log.warn("[test-mode] 派发窗口跳过 offer，命令留待 Sweeper, command={}",
+                    command.getClass().getSimpleName());
+            return;
+        }
         StockMatchWorker worker = command.stockCode() == null ? null : workerFor(command.stockCode());
         if (worker != null && !worker.submit(command)) {
             log.warn("撮合队列已满，命令留待 Sweeper, stripe={}, command={}",
@@ -295,7 +306,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     }
 
     @Override
-    public void resume() {
+    public synchronized void resume() {
         if (failStopped) {
             resumeFromHalt();
             return;
@@ -342,9 +353,11 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         if (running) {
             return;
         }
-        stopWorkers();
-        rebuild();
+        if (!stopWorkers()) {
+            throw new IllegalStateException("stripe worker 尚未退出，不能恢复撮合");
+        }
         dealJournal.resumeFromHalt();
+        rebuild();
         failStopped = false;
         suspended = false;
         start();
@@ -386,8 +399,19 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     }
 
     @Override
-    public void start() {
-        if (running || failStopped || !dealJournal.start()) {
+    public synchronized void start() {
+        if (running || failStopped || workersAlive()) {
+            return;
+        }
+        if (stopped) {
+            dealJournal.stop();
+            if (dealJournal.isAlive() || !stopWorkers()) {
+                throw new IllegalStateException("撮合线程尚未退出，不能重启");
+            }
+            rebuild();
+            stopped = false;
+        }
+        if (!dealJournal.start()) {
             return;
         }
         stopping = false;
@@ -398,7 +422,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     }
 
     @Override
-    public void stop() {
+    public synchronized void stop() {
         if (stopping) {
             return;
         }
@@ -407,6 +431,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         }
         stopping = true;
         running = false;
+        stopped = true;
         log.info("striped 优雅停机开始: 拒收新命令，排空 worker 在途命令");
         if (!awaitWorkerCommands(2_000)) {
             log.warn("striped worker 2 秒内未排空命令，继续尽力停机: stripePending={}", pendingWorkerCommands());
@@ -421,9 +446,9 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
             log.info("striped worker 最终 Ack 排空完成: journalPending={}, stripePending={}, pendingFactQty={}",
                     dealJournal.pending(), pendingWorkerCommands(), pendingFactQty());
         }
-        stopWorkers();
-        log.info("striped 优雅停机结束: journalPending={}, stripePending={}, pendingFactQty={}",
-                dealJournal.pending(), pendingWorkerCommands(), pendingFactQty());
+        boolean workersStopped = stopWorkers();
+        log.info("striped 优雅停机结束: journalPending={}, stripePending={}, pendingFactQty={}, workersStopped={}",
+                dealJournal.pending(), pendingWorkerCommands(), pendingFactQty(), workersStopped);
         stopping = false;
     }
 
@@ -465,7 +490,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         return true;
     }
 
-    private void stopWorkers() {
+    private boolean stopWorkers() {
         for (StockMatchWorker worker : workers) {
             worker.requestHalt();
         }
@@ -484,6 +509,16 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
                 }
             }
         }
+        return !workersAlive() && pendingWorkerCommands() == 0;
+    }
+
+    private boolean workersAlive() {
+        for (StockMatchWorker worker : workers) {
+            if (worker.isAlive()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

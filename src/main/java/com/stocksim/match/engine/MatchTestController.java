@@ -39,6 +39,34 @@ public class MatchTestController {
         return Result.ok("resumed");
     }
 
+    @Operation(summary = "暂停派发，保留提交后、offer 前崩溃窗口")
+    @PostMapping("/pause-dispatch")
+    public Result<String> pauseDispatch() {
+        hooks.pauseDispatch();
+        return Result.ok("paused");
+    }
+
+    @Operation(summary = "恢复派发")
+    @PostMapping("/resume-dispatch")
+    public Result<String> resumeDispatch() {
+        hooks.resumeDispatch();
+        return Result.ok("resumed");
+    }
+
+    @Operation(summary = "暂停 worker，保留已入队、未执行崩溃窗口")
+    @PostMapping("/pause-worker")
+    public Result<String> pauseWorker() {
+        hooks.pauseWorker();
+        return Result.ok("paused");
+    }
+
+    @Operation(summary = "恢复 worker")
+    @PostMapping("/resume-worker")
+    public Result<String> resumeWorker() {
+        hooks.resumeWorker();
+        return Result.ok("resumed");
+    }
+
     @Operation(summary = "下一次提交失败一次，同 dealNo 重试成功")
     @PostMapping("/fail-once")
     public Result<String> failOnce() {

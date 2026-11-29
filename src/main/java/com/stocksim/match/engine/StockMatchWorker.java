@@ -35,6 +35,7 @@ final class StockMatchWorker implements Runnable {
     private final Map<String, PendingFact> pendingFacts = new HashMap<>();
     private final Set<String> ownedOrders = new HashSet<>();
     private final AtomicInteger outstanding = new AtomicInteger();
+    private final Object lifecycleLock = new Object();
     private final OrderRegistry registry;
     private final StockStatusReader stockStatusReader;
     private final DealJournal journal;
@@ -43,13 +44,15 @@ final class StockMatchWorker implements Runnable {
     private final OrderCancelCore cancelCore;
     private final MatchStats stats;
     private final OpenOrderReader openOrderReader;
+    private final MatchTestHooks testHooks;
     private volatile boolean haltRequested;
     private volatile boolean failStopRequested;
     private Thread thread;
 
     StockMatchWorker(int stripe, int queueCapacity, OrderRegistry registry, StockStatusReader stockStatusReader,
                      DealJournal journal, BizNoGenerator bizNoGenerator, DealSeq dealSeq,
-                     OrderCancelCore cancelCore, MatchStats stats, OpenOrderReader openOrderReader) {
+                     OrderCancelCore cancelCore, MatchStats stats, OpenOrderReader openOrderReader,
+                     MatchTestHooks testHooks) {
         this.stripe = stripe;
         this.queue = new ArrayBlockingQueue<>(queueCapacity);
         this.registry = registry;
@@ -60,6 +63,7 @@ final class StockMatchWorker implements Runnable {
         this.cancelCore = cancelCore;
         this.stats = stats;
         this.openOrderReader = openOrderReader;
+        this.testHooks = testHooks;
     }
 
     void restore(BookOrder order) {
@@ -77,36 +81,51 @@ final class StockMatchWorker implements Runnable {
     }
 
     void seedStatuses(Map<String, Integer> statuses) {
-        stockStatuses.putAll(statuses);
+        statuses.forEach((stockCode, status) -> {
+            if (status != null) {
+                stockStatuses.put(stockCode, status);
+            }
+        });
     }
 
     boolean submit(MatchCommand command) {
-        if (failStopRequested) {
-            return false;
+        synchronized (lifecycleLock) {
+            if (haltRequested || failStopRequested) {
+                return false;
+            }
+            outstanding.incrementAndGet();
+            if (!queue.offer(command)) {
+                outstanding.decrementAndGet();
+                return false;
+            }
+            return true;
         }
-        outstanding.incrementAndGet();
-        if (!queue.offer(command)) {
-            outstanding.decrementAndGet();
-            return false;
-        }
-        return true;
     }
 
     void requestHalt() {
-        haltRequested = true;
+        synchronized (lifecycleLock) {
+            haltRequested = true;
+        }
     }
 
     void requestFailStop() {
-        failStopRequested = true;
-        haltRequested = true;
+        synchronized (lifecycleLock) {
+            failStopRequested = true;
+            haltRequested = true;
+        }
     }
 
     void start() {
-        haltRequested = false;
-        failStopRequested = false;
-        thread = new Thread(this, "match-stripe-" + stripe);
-        thread.setDaemon(true);
-        thread.start();
+        synchronized (lifecycleLock) {
+            if (thread != null && thread.isAlive()) {
+                throw new IllegalStateException("stripe worker 尚未退出，不能重复启动");
+            }
+            haltRequested = false;
+            failStopRequested = false;
+            thread = new Thread(this, "match-stripe-" + stripe);
+            thread.setDaemon(true);
+            thread.start();
+        }
     }
 
     boolean isAlive() {
@@ -155,7 +174,16 @@ final class StockMatchWorker implements Runnable {
     }
 
     void clear() {
-        clearState();
+        synchronized (lifecycleLock) {
+            if (isAlive()) {
+                throw new IllegalStateException("stripe worker 尚未退出，不能清空盘口");
+            }
+            discardQueue();
+            if (outstanding.get() != 0) {
+                throw new IllegalStateException("stripe worker 仍有未完成命令，不能清空盘口");
+            }
+            clearState();
+        }
     }
 
     OrderBook book(String stockCode) {
@@ -173,8 +201,26 @@ final class StockMatchWorker implements Runnable {
             try {
                 MatchCommand command = queue.poll(100, TimeUnit.MILLISECONDS);
                 if (command != null) {
+                    while (testHooks != null && testHooks.isWorkerPaused()
+                            && !haltRequested && !failStopRequested) {
+                        try {
+                            testHooks.awaitWorkerGate(100);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            discard(command);
+                            return;
+                        }
+                    }
+                    if (failStopRequested || (haltRequested && !(command instanceof JournalAckCmd))) {
+                        discard(command);
+                        discardQueue();
+                        if (failStopRequested) {
+                            clearState();
+                        }
+                        return;
+                    }
                     process(command);
-                } else if (haltRequested && queue.isEmpty() && pendingFacts.isEmpty()) {
+                } else if (haltRequested && queue.isEmpty()) {
                     if (failStopRequested) {
                         clearState();
                     }
@@ -192,14 +238,20 @@ final class StockMatchWorker implements Runnable {
     private void discardQueue() {
         MatchCommand command;
         while ((command = queue.poll()) != null) {
-            if (command instanceof MatchCommand.CancelCmd cancel) {
-                cancel.future().completeExceptionally(
-                        new BizException(ErrorCode.MATCH_CONFLICT, "撮合器已停机，请重试"));
-            } else if (command instanceof MatchCommand.ExpireCmd expire) {
-                expire.future().complete(false);
-            }
-            outstanding.decrementAndGet();
+            discard(command);
         }
+    }
+
+    private void discard(MatchCommand command) {
+        if (command instanceof MatchCommand.CancelCmd cancel) {
+            cancel.future().completeExceptionally(
+                    new BizException(ErrorCode.MATCH_CONFLICT, "撮合器已停机，请重试"));
+        } else if (command instanceof MatchCommand.ExpireCmd expire) {
+            expire.future().complete(false);
+        } else if (command instanceof MatchCommand.BarrierCmd barrier) {
+            barrier.future().completeExceptionally(new IllegalStateException("撮合器已停机"));
+        }
+        outstanding.decrementAndGet();
     }
 
     private void process(MatchCommand command) {

@@ -250,7 +250,10 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public boolean casTransit(TradeOrder current, int toStatus, TradeOrder update, int changeType, Long operatorId) {
-        OrderStateMachine.assertTransit(current.getStatus(), toStatus);
+        // 多笔部分成交保持 PARTIAL_FILLED，但成交数量仍需通过版本 CAS 推进。
+        if (current.getStatus() != toStatus) {
+            OrderStateMachine.assertTransit(current.getStatus(), toStatus);
+        }
         update.setId(current.getId());
         update.setVersion(current.getVersion());
         update.setStatus(toStatus);

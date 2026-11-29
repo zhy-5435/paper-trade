@@ -18,6 +18,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -64,6 +65,8 @@ class StripedDispatcherTest {
     private MatchStats stats;
     @Mock
     private OpenOrderReader openOrderReader;
+    @Mock
+    private ObjectProvider<MatchTestHooks> testHooks;
 
     private MatchProperties properties;
     private OrderRegistry registry;
@@ -193,10 +196,91 @@ class StripedDispatcherTest {
         assertThat(dispatcher.isFailStopped()).isFalse();
         assertThat(dispatcher.isRunning()).isTrue();
         InOrder order = inOrder(dealJournal, dealRecordMapper, tradeOrderMapper);
+        order.verify(dealJournal).resumeFromHalt();
         order.verify(dealRecordMapper).selectMaxDealSeq();
         order.verify(tradeOrderMapper).selectList(any());
         order.verify(dealRecordMapper).selectOpenOrderDealQty();
-        order.verify(dealJournal).resumeFromHalt();
+        order.verify(dealJournal).start();
+    }
+
+    @Test
+    void concurrentResumeRebuildsOnlyOnce() throws Exception {
+        startEmpty();
+        dispatcher.dispatch(event(1, "B1", 1L, 1, "10.00", 100));
+        assertThat(awaitIdle()).isTrue();
+        haltHandler.get().accept("partial batch");
+        awaitRegistryRemoved("B1");
+
+        clearInvocations(dealJournal, dealRecordMapper, tradeOrderMapper);
+        CountDownLatch rebuildEntered = new CountDownLatch(1);
+        CountDownLatch releaseRebuild = new CountDownLatch(1);
+        AtomicInteger rebuilds = new AtomicInteger();
+        when(dealRecordMapper.selectMaxDealSeq()).thenAnswer(inv -> {
+            rebuilds.incrementAndGet();
+            rebuildEntered.countDown();
+            assertThat(releaseRebuild.await(2, TimeUnit.SECONDS)).isTrue();
+            return 7L;
+        });
+        when(tradeOrderMapper.selectList(any())).thenReturn(List.of());
+        when(dealRecordMapper.selectOpenOrderDealQty()).thenReturn(List.of());
+
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(dispatcher::resume);
+            assertThat(rebuildEntered.await(1, TimeUnit.SECONDS)).isTrue();
+            var second = executor.submit(dispatcher::resume);
+            Thread.sleep(100);
+            assertThat(rebuilds).hasValue(1);
+            assertThat(second.isDone()).isFalse();
+
+            releaseRebuild.countDown();
+            first.get(2, TimeUnit.SECONDS);
+            second.get(2, TimeUnit.SECONDS);
+            verify(dealJournal).resumeFromHalt();
+            verify(dealRecordMapper).selectMaxDealSeq();
+            verify(dealJournal).start();
+            assertThat(dispatcher.isRunning()).isTrue();
+            assertThat(dispatcher.isFailStopped()).isFalse();
+        } finally {
+            releaseRebuild.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void restartRebuildsAfterStoppedPendingFacts() throws Exception {
+        CountDownLatch offered = new CountDownLatch(1);
+        doAnswer(inv -> {
+            offered.countDown();
+            return true;
+        }).when(dealJournal).offer(any());
+        startEmpty();
+
+        dispatcher.dispatch(event(1, "S1", 2L, 2, "9.90", 100));
+        dispatcher.dispatch(event(2, "B1", 1L, 1, "10.10", 100));
+        assertThat(offered.await(1, TimeUnit.SECONDS)).isTrue();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        while (((Number) dispatcher.statsSnapshot().get("pendingFactQty")).longValue() == 0
+                && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        assertThat(((Number) dispatcher.statsSnapshot().get("pendingFactQty")).longValue()).isPositive();
+
+        dispatcher.stop();
+        clearInvocations(dealJournal, dealRecordMapper, tradeOrderMapper);
+        when(dealRecordMapper.selectMaxDealSeq()).thenReturn(1L);
+        when(tradeOrderMapper.selectList(any())).thenReturn(List.of());
+        when(dealRecordMapper.selectOpenOrderDealQty()).thenReturn(List.of());
+
+        dispatcher.start();
+
+        assertThat(dispatcher.isRunning()).isTrue();
+        assertThat(dispatcher.pending()).isZero();
+        InOrder order = inOrder(dealJournal, dealRecordMapper, tradeOrderMapper);
+        order.verify(dealJournal).stop();
+        order.verify(dealRecordMapper).selectMaxDealSeq();
+        order.verify(tradeOrderMapper).selectList(any());
+        order.verify(dealRecordMapper).selectOpenOrderDealQty();
         order.verify(dealJournal).start();
     }
 
@@ -322,7 +406,7 @@ class StripedDispatcherTest {
 
     private StripedDispatcher newDispatcher() {
         return new StripedDispatcher(properties, registry, tradeOrderMapper, dealRecordMapper,
-                stockStatusReader, dealJournal, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
+                stockStatusReader, dealJournal, bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader, testHooks);
     }
 
     private boolean acceptDraft(DealDraft draft) {

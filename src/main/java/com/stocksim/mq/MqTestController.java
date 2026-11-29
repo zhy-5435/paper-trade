@@ -40,6 +40,20 @@ public class MqTestController {
         return Result.ok("resumed");
     }
 
+    @Operation(summary = "暂停成交通知，保留事实提交后、消息发送前崩溃窗口")
+    @PostMapping("/pause-notify")
+    public Result<String> pauseNotify() {
+        testHooks.pauseNotify();
+        return Result.ok("paused");
+    }
+
+    @Operation(summary = "恢复成交通知")
+    @PostMapping("/resume-notify")
+    public Result<String> resumeNotify() {
+        testHooks.resumeNotify();
+        return Result.ok("resumed");
+    }
+
     @Operation(summary = "下一次 BUY 本地执行器落库后返回 UNKNOWN（模拟 F2 触发回查）")
     @PostMapping("/unknown-once")
     public Result<String> unknownOnce() {

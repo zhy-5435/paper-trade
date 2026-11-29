@@ -191,6 +191,12 @@ public class DealJournal {
         return halted;
     }
 
+    public boolean isAlive() {
+        synchronized (stateLock) {
+            return thread != null && thread.isAlive();
+        }
+    }
+
     public int pending() {
         return pendingDrafts.get();
     }
@@ -401,7 +407,7 @@ public class DealJournal {
         }
         for (DealDraft draft : batch) {
             try {
-                notifier.onDealCommitted(draft.context());
+                notifier.onDealCommitted(draft.context(), () -> !halted && accepting);
             } catch (Exception e) {
                 log.warn("成交通知异常，记账任务补偿兜底, dealNo={}", draft.context().dealNo(), e);
             }
@@ -411,6 +417,9 @@ public class DealJournal {
         for (Map.Entry<Integer, List<DealDraft>> entry : byStripe.entrySet()) {
             JournalAckCmd ack = toAck(entry.getKey(), entry.getValue());
             if (!deliverAck(ack)) {
+                if (!accepting || halted) {
+                    return;
+                }
                 halt("成交已提交但 Ack 无法送达, stripe=" + entry.getKey());
                 return;
             }
@@ -444,6 +453,14 @@ public class DealJournal {
     private boolean deliverAck(JournalAckCmd ack) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ACK_TIMEOUT_MS);
         while (!halted) {
+            if (testHooks != null && testHooks.isAckPaused()) {
+                if (!accepting) {
+                    return false;
+                }
+                testHooks.markAckPaused();
+                Thread.sleep(10);
+                continue;
+            }
             if (ackSink.submit(ack)) {
                 return true;
             }

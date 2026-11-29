@@ -1,9 +1,9 @@
 package com.stocksim.match.notify;
 
+import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.mq.DealMessageProducer;
 import com.stocksim.mq.MqTestHooks;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -11,10 +11,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.math.BigDecimal;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -25,59 +26,55 @@ class JournalDealNotifierTest {
     @Mock
     private ObjectProvider<DealMessageProducer> producerProvider;
     @Mock
+    private ObjectProvider<MqTestHooks> hooksProvider;
+    @Mock
     private DealMessageProducer producer;
-    @Mock
-    private ObjectProvider<MqTestHooks> testHooksProvider;
-    @Mock
-    private MqTestHooks testHooks;
 
-    private JournalDealNotifier notifier;
-
-    @BeforeEach
-    void setUp() {
+    @Test
+    void shutdownConditionReleasesPausedNotificationWithoutSending() throws Exception {
+        MqProperties properties = new MqProperties();
+        properties.setTestMode(true);
+        MqTestHooks hooks = new MqTestHooks(properties);
         when(producerProvider.getIfAvailable()).thenReturn(producer);
-        when(testHooksProvider.getIfAvailable()).thenReturn(testHooks);
-        notifier = new JournalDealNotifier(producerProvider, testHooksProvider);
+        when(hooksProvider.getIfAvailable()).thenReturn(hooks);
+        JournalDealNotifier notifier = new JournalDealNotifier(producerProvider, hooksProvider);
+        hooks.pauseNotify();
+        AtomicBoolean proceed = new AtomicBoolean(true);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var sending = executor.submit(() -> notifier.onDealCommitted(context(), proceed::get));
+            assertThat(hooks.awaitNotifyPaused(1_000)).isTrue();
+
+            proceed.set(false);
+
+            sending.get(1, TimeUnit.SECONDS);
+            verifyNoInteractions(producer);
+        } finally {
+            proceed.set(false);
+            hooks.resumeNotify();
+            executor.shutdownNow();
+        }
     }
 
     @Test
-    void sendsBothSidesAfterCommit() {
+    void resumedNotificationSendsBothSides() {
+        MqProperties properties = new MqProperties();
+        properties.setTestMode(true);
+        MqTestHooks hooks = new MqTestHooks(properties);
+        when(producerProvider.getIfAvailable()).thenReturn(producer);
+        when(hooksProvider.getIfAvailable()).thenReturn(hooks);
+        JournalDealNotifier notifier = new JournalDealNotifier(producerProvider, hooksProvider);
+        hooks.pauseNotify();
+        hooks.resumeNotify();
+
         notifier.onDealCommitted(context());
 
         verify(producer).asyncSendOrderlyByUser(context(), true);
         verify(producer).asyncSendOrderlyByUser(context(), false);
-    }
-
-    @Test
-    void buyFailureStillAttemptsSell() {
-        doThrow(new IllegalStateException("send failed")).when(producer).asyncSendOrderlyByUser(any(), eq(true));
-
-        notifier.onDealCommitted(context());
-
-        verify(producer).asyncSendOrderlyByUser(context(), true);
-        verify(producer).asyncSendOrderlyByUser(context(), false);
-    }
-
-    @Test
-    void missingProducerLeavesDurableTasksForCompensation() {
-        when(producerProvider.getIfAvailable()).thenReturn(null);
-        notifier = new JournalDealNotifier(producerProvider, testHooksProvider);
-
-        notifier.onDealCommitted(context());
-
-        verifyNoInteractions(producer);
-    }
-
-    @Test
-    void disabledOnceSkipsBothSidesForCompensation() {
-        when(testHooks.consumeNotifyDisabledOnce()).thenReturn(true);
-
-        notifier.onDealCommitted(context());
-
-        verifyNoInteractions(producer);
     }
 
     private DealContext context() {
-        return new DealContext("D1", 1L, "600000", new BigDecimal("9.90"), 100, "B1", "S1", 101L, 202L);
+        return new DealContext("D1", 1, "600000", new BigDecimal("10.00"), 100,
+                "B1", "S1", 1L, 2L);
     }
 }

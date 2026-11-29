@@ -476,6 +476,27 @@ class OrderServiceImplTest {
     }
 
     @Test
+    void casTransit多次部分成交_同状态仍推进版本并写日志() {
+        TradeOrder current = existingOrder();
+        current.setStatus(2);
+        TradeOrder update = new TradeOrder();
+        update.setMatchedQty(100L);
+        when(tradeOrderMapper.updateById(any(TradeOrder.class))).thenReturn(1);
+
+        boolean ok = orderService.casTransit(current, 2, update, 1, null);
+
+        assertThat(ok).isTrue();
+        ArgumentCaptor<TradeOrder> orderCaptor = ArgumentCaptor.forClass(TradeOrder.class);
+        verify(tradeOrderMapper).updateById(orderCaptor.capture());
+        assertThat(orderCaptor.getValue().getVersion()).isEqualTo(0);
+        assertThat(orderCaptor.getValue().getMatchedQty()).isEqualTo(100L);
+        ArgumentCaptor<OrderStatusLog> logCaptor = ArgumentCaptor.forClass(OrderStatusLog.class);
+        verify(orderStatusLogMapper).insert(logCaptor.capture());
+        assertThat(logCaptor.getValue().getFromStatus()).isEqualTo(2);
+        assertThat(logCaptor.getValue().getToStatus()).isEqualTo(2);
+    }
+
+    @Test
     void casTransit非法迁移_抛5001() {
         TradeOrder current = existingOrder();
         current.setStatus(3);

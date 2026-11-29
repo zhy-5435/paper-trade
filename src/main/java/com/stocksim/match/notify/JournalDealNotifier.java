@@ -9,6 +9,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.util.function.BooleanSupplier;
+
 @Component
 @ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped")
 public class JournalDealNotifier {
@@ -25,6 +27,24 @@ public class JournalDealNotifier {
     }
 
     public void onDealCommitted(DealContext ctx) {
+        onDealCommitted(ctx, () -> true);
+    }
+
+    public void onDealCommitted(DealContext ctx, BooleanSupplier proceed) {
+        if (testHooks != null) {
+            while (proceed.getAsBoolean() && testHooks.isNotifyPaused()) {
+                try {
+                    testHooks.awaitNotifyGate(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    log.warn("[test-mode] 成交通知窗口被中断，等待记账任务补偿, dealNo={}", ctx.dealNo());
+                    return;
+                }
+            }
+            if (!proceed.getAsBoolean()) {
+                return;
+            }
+        }
         if (testHooks != null && testHooks.consumeNotifyDisabledOnce()) {
             log.warn("[test-mode] 禁用一次成交通知，等待记账任务补偿, dealNo={}", ctx.dealNo());
             return;

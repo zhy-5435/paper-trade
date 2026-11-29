@@ -23,12 +23,16 @@ import com.stocksim.position.service.PositionService;
 import com.stocksim.stock.dto.CreateStockRequest;
 import com.stocksim.stock.service.StockService;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -38,9 +42,18 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+final class M5TestConfig {
+    static final String RUN = java.util.UUID.randomUUID().toString();
+
+    private M5TestConfig() {
+    }
+}
+
 @SpringBootTest(properties = {
         "stocksim.match.engine=striped",
         "stocksim.match.test-mode=true",
+        "stocksim.match.queue-capacity=64",
+        "stocksim.match.journal.batch-size=16",
         "stocksim.mq.test-mode=true",
         "stocksim.mq.compensate-interval-ms=5000",
         "stocksim.quote.refresh-interval-ms=3600000",
@@ -48,7 +61,15 @@ import static org.assertj.core.api.Assertions.catchThrowable;
         "stocksim.reconcile.enabled=false"
 })
 @EnabledIfSystemProperty(named = "stocksim.m3.it", matches = "true")
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StripedJournalIntegrationTest {
+
+    @DynamicPropertySource
+    static void mqProperties(DynamicPropertyRegistry registry) {
+        registry.add("stocksim.mq.topic", () -> "STOCKSIM_M5_" + M5TestConfig.RUN);
+        registry.add("stocksim.mq.buy-consumer-group", () -> "stocksim-m5-buy-" + M5TestConfig.RUN);
+        registry.add("stocksim.mq.sell-consumer-group", () -> "stocksim-m5-sell-" + M5TestConfig.RUN);
+    }
 
     private static final long INITIAL_BALANCE = 100_000L;
     private static final long INITIAL_POSITION = 1_000L;
@@ -86,6 +107,28 @@ class StripedJournalIntegrationTest {
     private Long seller;
     private String stock;
 
+    @BeforeAll
+    void warmUpMqConsumers() throws Exception {
+        buyer = com.baomidou.mybatisplus.core.toolkit.IdWorker.getId();
+        seller = com.baomidou.mybatisplus.core.toolkit.IdWorker.getId();
+        stock = nextStockCode();
+        try {
+            stockService.createStock(new CreateStockRequest(stock, "M3消费预热", 1, 1,
+                    new BigDecimal("10.00"), new BigDecimal("0.10"), 100,
+                    TradeCalendar.currentTradingDay().minusYears(1)));
+            seedAccount(buyer);
+            seedAccount(seller);
+            seedPosition(seller);
+            OrderResponse sell = create(seller, 2, "9.90", 100);
+            awaitResting(sell.orderNo());
+            OrderResponse buy = create(buyer, 1, "10.10", 100);
+            // RocketMQ 首次重平衡约需 20 秒，预热完成后再开始各用例的性能计时。
+            awaitBooked(buy.orderNo(), 45_000);
+        } finally {
+            cleanFixture(buyer, seller, stock);
+        }
+    }
+
     @BeforeEach
     void setUp() {
         buyer = com.baomidou.mybatisplus.core.toolkit.IdWorker.getId();
@@ -102,7 +145,18 @@ class StripedJournalIntegrationTest {
     @AfterEach
     void cleanUp() {
         matchHooks.resumeJournal();
+        matchHooks.resumeDispatch();
+        matchHooks.resumeWorker();
         mqHooks.resumeConsume();
+        mqHooks.resumeNotify();
+        matchHooks.resumeAck();
+        cleanFixture(buyer, seller, stock);
+        if (dispatcher.isFailStopped() || dispatcher.isSuspended()) {
+            dispatcher.resume();
+        }
+    }
+
+    private void cleanFixture(Long buyer, Long seller, String stock) {
         jdbc.update("DELETE FROM order_status_log WHERE order_no IN "
                 + "(SELECT order_no FROM trade_order WHERE user_id IN (?,?))", buyer, seller);
         for (String table : List.of("deal_order_daily", "fund_flow", "position_flow", "deal_booking_task",
@@ -115,9 +169,6 @@ class StripedJournalIntegrationTest {
         jdbc.update("DELETE FROM stock_info WHERE stock_code=?", stock);
         cacheClient.delete(CacheKeys.stock(stock));
         cacheClient.delete(CacheKeys.quote(stock));
-        if (dispatcher.isFailStopped() || dispatcher.isSuspended()) {
-            dispatcher.resume();
-        }
     }
 
     @Test
@@ -177,6 +228,128 @@ class StripedJournalIntegrationTest {
                 dispatcher.resume();
             }
         }
+    }
+
+    @Test
+    void p2AcceptanceReturnsPendingBeforeAsynchronousDispatch() throws Exception {
+        OrderResponse sell = create(seller, 2, "9.90", 100);
+        awaitResting(sell.orderNo());
+        matchHooks.pauseDispatch();
+        OrderResponse accepted;
+        try {
+            long started = System.nanoTime();
+            accepted = create(buyer, 1, "10.10", 100);
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(1_000);
+            assertThat(accepted.status()).isEqualTo(1);
+            assertThat(accepted.matchedQty()).isZero();
+            assertThat(matchHooks.awaitDispatchPaused(2_000)).isTrue();
+            assertThat(dealRecordMapper.sumDealQtyByOrderNo(accepted.orderNo())).isZero();
+        } finally {
+            matchHooks.resumeDispatch();
+        }
+        DealRecord deal = awaitBooked(accepted.orderNo());
+        assertThat(deal.getSellerOrderNo()).isEqualTo(sell.orderNo());
+        assertThat(orderService.getOrder(buyer, accepted.orderNo()).status()).isEqualTo(3);
+    }
+
+    @Test
+    void p4PartialFillCancelUnfreezesExactRemainderAndAcceptsNewOrder() throws Exception {
+        OrderResponse sell = create(seller, 2, "9.90", 100);
+        awaitResting(sell.orderNo());
+        OrderResponse partial = create(buyer, 1, "10.10", 200);
+        awaitStatus(buyer, partial.orderNo(), 2);
+        awaitBooked(partial.orderNo());
+        assertThat(dealRecordMapper.sumDealQtyByOrderNo(partial.orderNo())).isEqualTo(100);
+
+        assertThat(orderService.getOrder(buyer, partial.orderNo()).frozenAmount())
+                .isEqualByComparingTo("1012.50");
+        OrderResponse cancelled = cancelService.cancelByUser(buyer, partial.orderNo());
+        assertThat(cancelled.status()).isEqualTo(5);
+        assertThat(cancelled.frozenAmount()).isZero();
+        assertThat(accountService.getAccount(buyer).availableAmount()).isEqualByComparingTo("99009.75");
+        assertThat(accountService.getAccount(buyer).frozenAmount()).isZero();
+
+        OrderResponse accepted = create(buyer, 1, "9.80", 100);
+        assertThat(accepted.status()).isEqualTo(1);
+        awaitStatus(buyer, accepted.orderNo(), 1);
+        assertThat(overTradeCount()).isZero();
+    }
+
+    @Test
+    void p9BurstBeyondQueueCapacityEventuallyMatchesWithoutOverTrade() throws Exception {
+        jdbc.update("UPDATE user_position SET total_qty=8000,cost_amount=80000.00,avg_cost_price=10.0000 "
+                + "WHERE user_id=? AND stock_code=?", seller, stock);
+        matchHooks.pauseWorker();
+        OrderResponse sell;
+        List<OrderResponse> buys = new java.util.ArrayList<>();
+        try {
+            sell = create(seller, 2, "9.90", 8_000);
+            assertThat(matchHooks.awaitWorkerPaused(2_000)).isTrue();
+            for (int i = 0; i < 80; i++) {
+                buys.add(create(buyer, 1, "10.10", 100));
+            }
+            int maxDepth = dispatcher.statsSnapshot().entrySet().stream()
+                    .filter(e -> e.getKey().equals("stripes"))
+                    .map(e -> (List<?>) e.getValue()).findFirst().orElseThrow().stream()
+                    .map(e -> (java.util.Map<?, ?>) e)
+                    .mapToInt(e -> ((Number) e.get("queueDepth")).intValue()).sum();
+            assertThat(maxDepth).isPositive();
+            assertThat(dispatcher.pending()).isGreaterThanOrEqualTo(64);
+        } finally {
+            matchHooks.resumeWorker();
+        }
+        for (OrderResponse buy : buys) {
+            awaitStatus(buyer, buy.orderNo(), 3);
+        }
+        awaitStatus(seller, sell.orderNo(), 3);
+        assertThat(dealRecordMapper.sumDealQtyByOrderNo(buys.get(0).orderNo())).isEqualTo(100);
+        assertThat(dealRecordMapper.sumDealQtyByOrderNo(sell.orderNo())).isEqualTo(8_000);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM deal_booking_task t "
+                + "JOIN deal_record d ON d.deal_no=t.deal_no WHERE d.seller_order_no=? AND t.side=2 AND t.status=2",
+                Integer.class, sell.orderNo())).isEqualTo(80);
+        assertThat(jdbc.queryForObject("SELECT total_qty FROM user_position WHERE user_id=? AND stock_code=?",
+                Long.class, seller, stock)).isZero();
+        assertThat(jdbc.queryForObject("SELECT frozen_qty FROM user_position WHERE user_id=? AND stock_code=?",
+                Long.class, seller, stock)).isZero();
+        assertThat(overTradeCount()).isZero();
+    }
+
+    @Test
+    void p10RestartRebuildsCommittedUnackedBatchWithoutDuplicateFacts() throws Exception {
+        OrderResponse buy;
+        DealRecord before;
+        matchHooks.pauseAck();
+        try {
+            OrderResponse sell = create(seller, 2, "9.90", 100);
+            awaitResting(sell.orderNo());
+            buy = create(buyer, 1, "10.10", 100);
+            before = awaitRecordedDeal(buy.orderNo());
+            assertThat(matchHooks.awaitAckPaused(2_000)).isTrue();
+            assertThat(((Number) dispatcher.statsSnapshot().get("dealSeqCommitted")).longValue())
+                    .isLessThan(before.getDealSeq());
+            assertThat(pendingFactQty()).isPositive();
+
+            dispatcher.stop();
+        } finally {
+            matchHooks.resumeAck();
+        }
+
+        dispatcher.start();
+        assertThat(pendingFactQty()).isZero();
+        DealRecord recovered = awaitBooked(buy.orderNo());
+        assertThat(recovered.getDealNo()).isEqualTo(before.getDealNo());
+        assertThat(dealRecordMapper.countByDealNo(before.getDealNo())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM deal_booking_task WHERE deal_no=?",
+                Integer.class, before.getDealNo())).isEqualTo(2);
+        assertThat(flowCount(BizNoGenerator.buyDealFund(before.getDealNo()))).isEqualTo(1);
+        assertThat(flowCount(BizNoGenerator.sellDealFund(before.getDealNo()))).isEqualTo(1);
+
+        OrderResponse restingSell = create(seller, 2, "9.90", 100);
+        awaitResting(restingSell.orderNo());
+        OrderResponse restingBuy = create(buyer, 1, "10.10", 100);
+        DealRecord after = awaitBooked(restingBuy.orderNo());
+        assertThat(after.getDealSeq()).isGreaterThan(before.getDealSeq());
+        assertThat(overTradeCount()).isZero();
     }
 
     @Test
@@ -317,8 +490,12 @@ class StripedJournalIntegrationTest {
     }
 
     private DealRecord awaitBooked(String buyerOrderNo) throws InterruptedException {
+        return awaitBooked(buyerOrderNo, 20_000);
+    }
+
+    private DealRecord awaitBooked(String buyerOrderNo, long timeoutMs) throws InterruptedException {
         DealRecord deal = awaitRecordedDeal(buyerOrderNo);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         while (System.nanoTime() < deadline) {
             if (taskStatus(deal.getDealNo(), DealBookingTask.SIDE_BUY) == DealBookingTask.STATUS_BOOKED
                     && taskStatus(deal.getDealNo(), DealBookingTask.SIDE_SELL) == DealBookingTask.STATUS_BOOKED
@@ -328,7 +505,22 @@ class StripedJournalIntegrationTest {
             }
             Thread.sleep(50);
         }
-        throw new AssertionError("双侧记账未在20秒内完成");
+        var orders = jdbc.queryForList("SELECT order_no,status,matched_qty,frozen_amount,frozen_qty "
+                + "FROM trade_order WHERE order_no IN (?,?)", deal.getBuyerOrderNo(), deal.getSellerOrderNo());
+        var tasks = jdbc.queryForList("SELECT side,status,attempt_count FROM deal_booking_task WHERE deal_no=?",
+                deal.getDealNo());
+        long flows = jdbc.queryForObject("SELECT COUNT(*) FROM fund_flow WHERE biz_no=?", Long.class,
+                deal.getDealNo());
+        throw new AssertionError("双侧记账未在20秒内完成: dealNo=" + deal.getDealNo()
+                + ", orders=" + orders + ", tasks=" + tasks + ", flows=" + flows);
+    }
+
+    private void awaitStatus(Long userId, String orderNo, int status) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (orderService.getOrder(userId, orderNo).status() != status && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(orderService.getOrder(userId, orderNo).status()).isEqualTo(status);
     }
 
     private void awaitResting(String orderNo) throws InterruptedException {
@@ -343,11 +535,17 @@ class StripedJournalIntegrationTest {
 
     private void awaitPendingDraft(String orderNo) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (dispatcher.pending() == 0 && System.nanoTime() < deadline) {
+        while (pendingFactQty() == 0 && System.nanoTime() < deadline) {
             Thread.sleep(10);
         }
-        assertThat(dispatcher.pending()).as(" Journal 暂停时应存在在途草稿").isPositive();
+        assertThat(pendingFactQty()).as("Journal 暂停时应存在内存在途成交").isPositive();
         assertThat(orderService.getOrder(buyer, orderNo).status()).isEqualTo(1);
+    }
+
+    private long pendingFactQty() {
+        return ((List<?>) dispatcher.statsSnapshot().get("stripes")).stream()
+                .map(e -> (java.util.Map<?, ?>) e)
+                .mapToLong(e -> ((Number) e.get("pendingFactQty")).longValue()).sum();
     }
 
     private void awaitFailStop() throws InterruptedException {

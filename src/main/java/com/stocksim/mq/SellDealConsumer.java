@@ -44,6 +44,7 @@ public class SellDealConsumer implements RocketMQListener<DealBookingMessage>, R
     @Override
     public void onMessage(DealBookingMessage message) {
         if (testHooks.isConsumePaused()) {
+            testHooks.markConsumePaused();
             throw new IllegalStateException("[test-mode] 卖方消费暂停, dealNo=" + message.getDealNo());
         }
         stats.beginBookingAttempt(message.getDealNo(), DealBookingTask.SIDE_SELL);

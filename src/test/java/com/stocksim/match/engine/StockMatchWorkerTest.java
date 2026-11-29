@@ -65,7 +65,7 @@ class StockMatchWorkerTest {
         registry = new OrderRegistry();
         dealSeq = new DealSeq();
         worker = new StockMatchWorker(0, 32, registry, stockStatusReader, dealJournal, bizNoGenerator,
-                dealSeq, cancelCore, stats, openOrderReader);
+                dealSeq, cancelCore, stats, openOrderReader, null);
         lenient().when(stockStatusReader.isTradable(STOCK)).thenReturn(true);
         lenient().when(bizNoGenerator.dealNo()).thenAnswer(inv -> "D" + dealNos.incrementAndGet());
         lenient().when(dealJournal.offer(any())).thenAnswer(inv -> acceptDraft(inv.getArgument(0)));
@@ -364,12 +364,56 @@ class StockMatchWorkerTest {
     @Test
     void boundedQueueRejectsWithoutBlockingProducer() {
         StockMatchWorker notStarted = new StockMatchWorker(1, 1, registry, stockStatusReader, dealJournal,
-                bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader);
+                bizNoGenerator, dealSeq, cancelCore, stats, openOrderReader, null);
         MatchCommand first = new MatchCommand.TickCmd(STOCK, "1");
         MatchCommand second = new MatchCommand.TickCmd(STOCK, "2");
 
         assertThat(notStarted.submit(first)).isTrue();
         assertThat(notStarted.submit(second)).isFalse();
+    }
+
+    @Test
+    void haltInterruptsWorkerPauseAndDiscardsOutstandingCommand() throws Exception {
+        MatchTestHooks hooks = new MatchTestHooks();
+        worker = new StockMatchWorker(0, 32, registry, stockStatusReader, dealJournal, bizNoGenerator,
+                dealSeq, cancelCore, stats, openOrderReader, hooks);
+        hooks.pauseWorker();
+        worker.start();
+        assertThat(worker.submit(new MatchCommand.TickCmd(STOCK, "paused"))).isTrue();
+        assertThat(hooks.awaitWorkerPaused(1_000)).isTrue();
+
+        worker.requestHalt();
+        worker.thread().join(1_000);
+
+        assertThat(worker.isAlive()).isFalse();
+        assertThat(worker.outstanding()).isZero();
+        hooks.resumeWorker();
+    }
+
+    @Test
+    void haltClosesSubmissionAndLeavesNoQueuedWorkForNextGeneration() throws Exception {
+        worker.start();
+
+        worker.requestHalt();
+        worker.thread().join(2_000);
+
+        assertThat(worker.isAlive()).isFalse();
+        assertThat(worker.submit(new MatchCommand.TickCmd(STOCK, "late"))).isFalse();
+        assertThat(worker.queueSize()).isZero();
+        assertThat(worker.outstanding()).isZero();
+
+        worker.start();
+        assertThat(worker.awaitIdle(2_000)).isTrue();
+        assertThat(worker.queueSize()).isZero();
+    }
+
+    @Test
+    void clearRejectsLiveWorkerToPreventCrossGenerationStateReset() {
+        worker.start();
+
+        assertThatThrownBy(worker::clear)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("尚未退出");
     }
 
     @Test
