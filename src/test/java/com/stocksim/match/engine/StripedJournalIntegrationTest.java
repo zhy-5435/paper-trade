@@ -74,6 +74,8 @@ class StripedJournalIntegrationTest {
     @Autowired
     private StripedDispatcher dispatcher;
     @Autowired
+    private StockStatusReader stockStatusReader;
+    @Autowired
     private MatchTestHooks matchHooks;
     @Autowired
     private MqTestHooks mqHooks;
@@ -113,8 +115,67 @@ class StripedJournalIntegrationTest {
         jdbc.update("DELETE FROM stock_info WHERE stock_code=?", stock);
         cacheClient.delete(CacheKeys.stock(stock));
         cacheClient.delete(CacheKeys.quote(stock));
-        if (dispatcher.isFailStopped()) {
+        if (dispatcher.isFailStopped() || dispatcher.isSuspended()) {
             dispatcher.resume();
+        }
+    }
+
+    @Test
+    void p12SuspensionStopsMatchingWithinOneSecondAndResumeRestoresIt() throws Exception {
+        OrderResponse sell = create(seller, 2, "9.90", 100);
+        awaitResting(sell.orderNo());
+        long started = System.nanoTime();
+
+        stockService.updateStatus(stock, 0);
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(1_000);
+        assertThat(stockStatusReader.isTradable(stock)).isFalse();
+        Throwable rejected = catchThrowable(() -> create(buyer, 1, "10.10", 100));
+        assertThat(rejected).isInstanceOf(BizException.class);
+
+        stockService.updateStatus(stock, 1);
+        assertThat(stockStatusReader.isTradable(stock)).isTrue();
+        OrderResponse buy = create(buyer, 1, "10.10", 100);
+        DealRecord deal = awaitBooked(buy.orderNo());
+        assertThat(deal.getDealQty()).isEqualTo(100);
+        assertThat(overTradeCount()).isZero();
+    }
+
+    @Test
+    void p13SettlementBarrierDrainsInFlightAndDefersOrdersUntilResume() throws Exception {
+        matchHooks.pauseJournal();
+        OrderResponse firstSell = create(seller, 2, "9.90", 100);
+        awaitResting(firstSell.orderNo());
+        OrderResponse firstBuy = create(buyer, 1, "10.10", 100);
+        awaitPendingDraft(firstBuy.orderNo());
+
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var barrier = executor.submit(dispatcher::drainAndHalt);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (!dispatcher.isSuspended() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertThat(dispatcher.isSuspended()).isTrue();
+            assertThat(barrier.isDone()).isFalse();
+
+            OrderResponse deferredSell = create(seller, 2, "9.80", 100);
+            OrderResponse deferredBuy = create(buyer, 1, "10.00", 100);
+            matchHooks.resumeJournal();
+            barrier.get(5, TimeUnit.SECONDS);
+            assertThat(dispatcher.pending()).isZero();
+            assertThat(dealRecordMapper.sumDealQtyByOrderNo(deferredBuy.orderNo())).isZero();
+
+            dispatcher.resume();
+            DealRecord deferredDeal = awaitBooked(deferredBuy.orderNo());
+            assertThat(deferredDeal.getSellerOrderNo()).isEqualTo(deferredSell.orderNo());
+            assertThat(deferredDeal.getDealQty()).isEqualTo(100);
+            assertThat(overTradeCount()).isZero();
+        } finally {
+            matchHooks.resumeJournal();
+            executor.shutdownNow();
+            if (dispatcher.isSuspended()) {
+                dispatcher.resume();
+            }
         }
     }
 
@@ -268,6 +329,16 @@ class StripedJournalIntegrationTest {
             Thread.sleep(50);
         }
         throw new AssertionError("双侧记账未在20秒内完成");
+    }
+
+    private void awaitResting(String orderNo) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while ((!dispatcher.contains(stock, orderNo) || dispatcher.pending() != 0)
+                && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(dispatcher.contains(stock, orderNo)).as("挂单应已进入盘口").isTrue();
+        assertThat(dispatcher.pending()).isZero();
     }
 
     private void awaitPendingDraft(String orderNo) throws InterruptedException {

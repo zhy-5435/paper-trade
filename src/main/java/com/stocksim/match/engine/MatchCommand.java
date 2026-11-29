@@ -6,7 +6,7 @@ import java.util.concurrent.CompletableFuture;
 
 public sealed interface MatchCommand permits MatchCommand.NewOrderCmd, MatchCommand.SweepOrderCmd,
         MatchCommand.CancelCmd, MatchCommand.ExpireCmd, MatchCommand.TickCmd, MatchCommand.HaltCmd,
-        MatchCommand.ResumeCmd, JournalAckCmd {
+        MatchCommand.ResumeCmd, MatchCommand.StatusCmd, MatchCommand.BarrierCmd, JournalAckCmd {
 
     String stockCode();
 
@@ -32,6 +32,16 @@ public sealed interface MatchCommand permits MatchCommand.NewOrderCmd, MatchComm
     }
 
     record TickCmd(String stockCode, String traceId) implements MatchCommand {
+    }
+
+    record StatusCmd(String stockCode, Integer status, String traceId) implements MatchCommand {
+    }
+
+    record BarrierCmd(String traceId, CompletableFuture<Void> future) implements MatchCommand {
+        @Override
+        public String stockCode() {
+            return null;
+        }
     }
 
     record HaltCmd(String traceId) implements MatchCommand {

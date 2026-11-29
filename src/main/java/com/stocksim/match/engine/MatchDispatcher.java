@@ -18,6 +18,9 @@ public interface MatchDispatcher {
     default void tick(String stockCode) {
     }
 
+    default void calibrateStockStatuses() {
+    }
+
     boolean contains(String stockCode, String orderNo);
 
     default boolean usesRegistry() {

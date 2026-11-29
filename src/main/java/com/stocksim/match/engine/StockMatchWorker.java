@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
@@ -30,6 +31,7 @@ final class StockMatchWorker implements Runnable {
     private final int stripe;
     private final BlockingQueue<MatchCommand> queue;
     private final Map<String, OrderBook> books = new HashMap<>();
+    private final Map<String, Integer> stockStatuses = new ConcurrentHashMap<>();
     private final Map<String, PendingFact> pendingFacts = new HashMap<>();
     private final Set<String> ownedOrders = new HashSet<>();
     private final AtomicInteger outstanding = new AtomicInteger();
@@ -64,6 +66,18 @@ final class StockMatchWorker implements Runnable {
         book(order.getStockCode()).add(order);
         registry.add(order.getOrderNo());
         ownedOrders.add(order.getOrderNo());
+    }
+
+    void updateStatus(String stockCode, Integer status) {
+        if (status == null) {
+            stockStatuses.remove(stockCode);
+        } else {
+            stockStatuses.put(stockCode, status);
+        }
+    }
+
+    void seedStatuses(Map<String, Integer> statuses) {
+        stockStatuses.putAll(statuses);
     }
 
     boolean submit(MatchCommand command) {
@@ -122,6 +136,14 @@ final class StockMatchWorker implements Runnable {
     long pendingFactQty(String orderNo) {
         PendingFact pending = pendingFacts.get(orderNo);
         return pending == null ? 0 : pending.qty();
+    }
+
+    boolean awaitCommands(long timeoutMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (outstanding.get() != 0 && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        return outstanding.get() == 0;
     }
 
     boolean awaitIdle(long timeoutMs) {
@@ -194,6 +216,13 @@ final class StockMatchWorker implements Runnable {
                 case MatchCommand.CancelCmd cancel -> onCancel(cancel);
                 case MatchCommand.ExpireCmd expire -> onExpire(expire);
                 case MatchCommand.TickCmd ignored -> matchLoop(ignored.stockCode());
+                case MatchCommand.StatusCmd status -> {
+                    updateStatus(status.stockCode(), status.status());
+                    if (Integer.valueOf(1).equals(status.status())) {
+                        matchLoop(status.stockCode());
+                    }
+                }
+                case MatchCommand.BarrierCmd barrier -> barrier.future().complete(null);
                 case MatchCommand.HaltCmd ignored -> {
                     clearState();
                     haltRequested = true;
@@ -251,7 +280,7 @@ final class StockMatchWorker implements Runnable {
         Timer.Sample sample = stats.startLoop();
         try {
             OrderBook book = book(stockCode);
-            boolean active = stockStatusReader.isTradable(stockCode);
+            boolean active = isTradable(stockCode);
             StockMatchCore.match(book, () -> active, candidate -> {
                 String dealNo = bizNoGenerator.dealNo();
                 long seq = dealSeq.next();
@@ -271,6 +300,18 @@ final class StockMatchWorker implements Runnable {
         } finally {
             stats.recordLoop(sample);
         }
+    }
+
+    private boolean isTradable(String stockCode) {
+        Integer status = stockStatuses.get(stockCode);
+        if (status != null) {
+            return status == 1;
+        }
+        boolean tradable = stockStatusReader.isTradable(stockCode);
+        if (tradable) {
+            stockStatuses.put(stockCode, 1);
+        }
+        return tradable;
     }
 
     private void addPending(BookOrder order, long qty) {

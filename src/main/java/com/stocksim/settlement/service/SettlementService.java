@@ -9,6 +9,7 @@ import com.stocksim.common.TradeCalendar;
 import com.stocksim.common.cache.CacheKeys;
 import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.lock.LockProvider;
+import com.stocksim.match.engine.MatchDispatcher;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.impl.OrderCancelService;
@@ -58,11 +59,13 @@ public class SettlementService {
     private final LockProvider lockProvider;
     private final OrderCancelService orderCancelService;
     private final SettlementBatchMapper batchMapper;
+    private final MatchDispatcher dispatcher;
 
     public SettlementService(TradeOrderMapper tradeOrderMapper, StockQuoteMapper stockQuoteMapper,
                              StockInfoMapper stockInfoMapper, UserPositionMapper userPositionMapper,
                              RedisCacheClient cacheClient, LockProvider lockProvider,
-                             OrderCancelService orderCancelService, SettlementBatchMapper batchMapper) {
+                             OrderCancelService orderCancelService, SettlementBatchMapper batchMapper,
+                             MatchDispatcher dispatcher) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.stockQuoteMapper = stockQuoteMapper;
         this.stockInfoMapper = stockInfoMapper;
@@ -71,6 +74,7 @@ public class SettlementService {
         this.lockProvider = lockProvider;
         this.orderCancelService = orderCancelService;
         this.batchMapper = batchMapper;
+        this.dispatcher = dispatcher;
     }
 
     public SettlementResult run() {
@@ -166,7 +170,10 @@ public class SettlementService {
         int expired = 0;
         int cutQuotes = 0;
         int cleared = 0;
+        boolean barrierHeld = false;
         try {
+            dispatcher.drainAndHalt();
+            barrierHeld = true;
             if (doneStep < SettlementBatch.STEP_ORDER_EXPIRED) {
                 expired = expireOrders(closeDate);
                 batchMapper.advanceStep(batch.getId(), SettlementBatch.STEP_ORDER_EXPIRED);
@@ -188,6 +195,10 @@ public class SettlementService {
                 log.warn("记录清算中断备注失败: batchNo={}", batch.getBatchNo(), remarkError);
             }
             throw e;
+        } finally {
+            if (barrierHeld) {
+                dispatcher.resume();
+            }
         }
         log.info("最小日切完成: batchNo={}, closeDate={}, nextDate={}, 过期撤单={}, 行情日切={}, T+1清零={}, 起始步骤={}",
                 batch.getBatchNo(), closeDate, nextDate, expired, cutQuotes, cleared, doneStep);

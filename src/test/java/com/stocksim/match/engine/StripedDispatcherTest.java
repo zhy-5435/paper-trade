@@ -9,6 +9,7 @@ import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.event.OrderCreatedEvent;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.OrderCancelCore;
+import com.stocksim.stock.event.StockStatusChangedEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -206,6 +207,117 @@ class StripedDispatcherTest {
         assertThat(ackSink.get().submit(new JournalAckCmd(1,
                 List.of(new JournalAckCmd.JournalAckLeg("B1", STOCK, 1)), 1, "ack"))).isTrue();
         assertThat(awaitIdle()).isTrue();
+    }
+
+    @Test
+    void suspensionStatusStopsMatchingAndResumeStatusRetriggersBook() {
+        startEmpty();
+        dispatcher.dispatch(event(1, "S1", 2L, 2, "9.90", 100));
+        assertThat(awaitIdle()).isTrue();
+        clearInvocations(dealJournal);
+
+        dispatcher.onStockStatusChanged(new StockStatusChangedEvent(STOCK, 0));
+        assertThat(awaitIdle()).isTrue();
+        dispatcher.dispatch(event(2, "B1", 1L, 1, "10.10", 100));
+        assertThat(awaitIdle()).isTrue();
+        verify(dealJournal, never()).offer(any());
+
+        dispatcher.onStockStatusChanged(new StockStatusChangedEvent(STOCK, 1));
+        assertThat(awaitIdle()).isTrue();
+        verify(dealJournal).offer(any());
+    }
+
+    @Test
+    void settlementBarrierSuspendsNewMatchingButAllowsExpireAndResume() throws Exception {
+        startEmpty();
+        dispatcher.dispatch(event(1, "S1", 2L, 2, "9.90", 100));
+        assertThat(awaitIdle()).isTrue();
+        lenient().when(dealJournal.awaitIdle(3_000)).thenReturn(true);
+        clearInvocations(dealJournal);
+
+        dispatcher.drainAndHalt();
+        assertThat(dispatcher.isRunning()).isTrue();
+        assertThat(dispatcher.isSuspended()).isTrue();
+        dispatcher.dispatch(event(2, "B1", 1L, 1, "10.10", 100));
+        assertThat(awaitIdle()).isTrue();
+        verify(dealJournal, never()).offer(any());
+
+        when(cancelCore.expire("S1")).thenReturn(true);
+        assertThat(dispatcher.submitExpire(STOCK, "S1").get(1, TimeUnit.SECONDS)).isTrue();
+
+        dispatcher.resume();
+        assertThat(dispatcher.isSuspended()).isFalse();
+        dispatcher.dispatch(event(3, "S2", 2L, 2, "9.90", 100));
+        dispatcher.dispatch(event(4, "B2", 1L, 1, "10.10", 100));
+        assertThat(awaitIdle()).isTrue();
+        verify(dealJournal).offer(any());
+    }
+
+    @Test
+    void settlementBarrierWaitsForJournalIdle() throws Exception {
+        startEmpty();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(dealJournal.awaitIdle(3_000)).thenAnswer(inv -> {
+            entered.countDown();
+            return release.await(2, TimeUnit.SECONDS);
+        });
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var future = executor.submit(dispatcher::drainAndHalt);
+            assertThat(entered.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(dispatcher.isSuspended()).isTrue();
+            assertThat(future.isDone()).isFalse();
+            release.countDown();
+            future.get(1, TimeUnit.SECONDS);
+            assertThat(dispatcher.isSuspended()).isTrue();
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void gracefulStopProcessesFinalJournalAckBeforeStoppingWorkers() throws Exception {
+        CountDownLatch offered = new CountDownLatch(1);
+        AtomicReference<DealDraft> draft = new AtomicReference<>();
+        doAnswer(inv -> {
+            draft.set(inv.getArgument(0));
+            offered.countDown();
+            return true;
+        }).when(dealJournal).offer(any());
+        doAnswer(inv -> {
+            acceptDraft(draft.get());
+            return null;
+        }).when(dealJournal).stop();
+        startEmpty();
+
+        dispatcher.dispatch(event(1, "B1", 1L, 1, "10.00", 100));
+        dispatcher.dispatch(event(2, "S1", 2L, 2, "10.00", 100));
+        assertThat(offered.await(1, TimeUnit.SECONDS)).isTrue();
+
+        dispatcher.stop();
+
+        assertThat(dispatcher.pending()).isZero();
+        assertThat(dealSeq.committed()).isEqualTo(1);
+        verify(dealJournal).stop();
+    }
+
+    @Test
+    void statsSnapshotContainsQueueAndCommitWatermark() {
+        startEmpty();
+        dispatcher.dispatch(event(1, "B1", 1L, 1, "10.00", 100));
+        assertThat(awaitIdle()).isTrue();
+        dealSeq.next();
+
+        var snapshot = dispatcher.statsSnapshot();
+        assertThat(snapshot).containsEntry("running", true)
+                .containsEntry("suspended", false)
+                .containsEntry("failStopped", false)
+                .containsEntry("dealSeqCurrent", 1L)
+                .containsEntry("dealSeqCommitted", 0L)
+                .containsEntry("dealSeqLag", 1L);
+        assertThat((List<?>) snapshot.get("stripes")).hasSize(2);
     }
 
     private StripedDispatcher newDispatcher() {

@@ -13,11 +13,13 @@ import com.stocksim.stock.dto.CreateStockRequest;
 import com.stocksim.stock.dto.StockResponse;
 import com.stocksim.stock.dto.UpdateStockRequest;
 import com.stocksim.stock.entity.StockInfo;
+import com.stocksim.stock.event.StockStatusChangedEvent;
 import com.stocksim.stock.entity.StockQuote;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import com.stocksim.stock.service.StockService;
 import com.stocksim.stock.util.PriceLimits;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,13 +37,16 @@ public class StockServiceImpl implements StockService {
     private final StockQuoteMapper stockQuoteMapper;
     private final RedisCacheClient cacheClient;
     private final CacheProperties cacheProperties;
+    private final ApplicationEventPublisher eventPublisher;
 
     public StockServiceImpl(StockInfoMapper stockInfoMapper, StockQuoteMapper stockQuoteMapper,
-                            RedisCacheClient cacheClient, CacheProperties cacheProperties) {
+                            RedisCacheClient cacheClient, CacheProperties cacheProperties,
+                            ApplicationEventPublisher eventPublisher) {
         this.stockInfoMapper = stockInfoMapper;
         this.stockQuoteMapper = stockQuoteMapper;
         this.cacheClient = cacheClient;
         this.cacheProperties = cacheProperties;
+        this.eventPublisher = eventPublisher;
     }
 
     @Override
@@ -94,6 +99,7 @@ public class StockServiceImpl implements StockService {
         }
         initQuote(stock);
         cacheClient.bloomAdd(CacheKeys.BLOOM_STOCK, stock.getStockCode());
+        eventPublisher.publishEvent(new StockStatusChangedEvent(stock.getStockCode(), stock.getStatus()));
         return toResponse(stock);
     }
 
@@ -125,6 +131,7 @@ public class StockServiceImpl implements StockService {
     }
 
     @Override
+    @Transactional
     public void updateStatus(String stockCode, Integer status) {
         if (status == null || status < 0 || status > 2) {
             throw new BizException(ErrorCode.PARAM_ERROR, "非法的股票状态");
@@ -139,6 +146,7 @@ public class StockServiceImpl implements StockService {
         }
         cacheClient.evictDelayedDouble(CacheKeys.stock(stockCode),
                 cacheProperties.getDelayedDoubleDeleteMs());
+        eventPublisher.publishEvent(new StockStatusChangedEvent(stockCode, status));
     }
 
     private void initQuote(StockInfo stock) {

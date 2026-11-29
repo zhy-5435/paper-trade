@@ -9,13 +9,16 @@ import com.stocksim.stock.dto.CreateStockRequest;
 import com.stocksim.stock.dto.StockResponse;
 import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
+import com.stocksim.stock.event.StockStatusChangedEvent;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -42,12 +45,15 @@ class StockServiceImplCacheTest {
     private StockQuoteMapper stockQuoteMapper;
     @Mock
     private RedisCacheClient cacheClient;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     private StockServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new StockServiceImpl(stockInfoMapper, stockQuoteMapper, cacheClient, new CacheProperties());
+        service = new StockServiceImpl(stockInfoMapper, stockQuoteMapper, cacheClient, new CacheProperties(),
+                eventPublisher);
     }
 
     private StockInfo stock() {
@@ -68,6 +74,20 @@ class StockServiceImplCacheTest {
     private StockResponse response() {
         return new StockResponse(CODE, "浦发银行", 1, 1, new BigDecimal("10.00"),
                 new BigDecimal("0.10"), 100, 1, LocalDate.of(2020, 1, 1));
+    }
+
+    @Test
+    void updateStatusPublishesEventForLocalMatchTable() {
+        when(stockInfoMapper.selectOne(any())).thenReturn(stock());
+        when(stockInfoMapper.updateById(any(StockInfo.class))).thenReturn(1);
+
+        service.updateStatus(CODE, 0);
+
+        ArgumentCaptor<StockStatusChangedEvent> event =
+                ArgumentCaptor.forClass(StockStatusChangedEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().stockCode()).isEqualTo(CODE);
+        assertThat(event.getValue().status()).isZero();
     }
 
     @Test

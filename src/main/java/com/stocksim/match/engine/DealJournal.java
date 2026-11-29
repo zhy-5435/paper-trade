@@ -150,6 +150,7 @@ public class DealJournal {
         if (current == null) {
             return;
         }
+        log.info("DealJournal 停机排空开始: pendingDrafts={}", pendingDrafts.get());
         try {
             current.join(TimeUnit.SECONDS.toMillis(3));
         } catch (InterruptedException e) {
@@ -157,6 +158,8 @@ public class DealJournal {
         }
         if (current.isAlive()) {
             log.warn("DealJournal 3 秒内未排空，剩余草稿 {} 笔", queue.size());
+        } else {
+            log.info("DealJournal 停机排空完成: pendingDrafts={}", pendingDrafts.get());
         }
     }
 
@@ -190,6 +193,10 @@ public class DealJournal {
 
     public int pending() {
         return pendingDrafts.get();
+    }
+
+    public int queueSize() {
+        return queue.size();
     }
 
     public boolean awaitIdle(long timeoutMs) {

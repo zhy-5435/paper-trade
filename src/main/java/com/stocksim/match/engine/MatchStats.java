@@ -41,6 +41,7 @@ public class MatchStats {
     private final String mode;
     private final ConcurrentHashMap<String, CommitStamp> pendingBookings = new ConcurrentHashMap<>();
     private final ThreadLocal<BookingAttempt> currentAttempt = new ThreadLocal<>();
+    private final AtomicInteger lastJournalBatchSize = new AtomicInteger();
 
     public MatchStats(MeterRegistry registry, MatchProperties properties) {
         this.registry = registry;
@@ -82,6 +83,13 @@ public class MatchStats {
         Gauge.builder("match.pending.bookings", pendingBookings, Map::size)
                 .description("等待双侧记账完成的成交数")
                 .register(registry);
+        Gauge.builder("match.journal.batch.size", lastJournalBatchSize, AtomicInteger::get)
+                .description("最近一个成交批次的事实笔数")
+                .register(registry);
+    }
+
+    public MeterRegistry registry() {
+        return registry;
     }
 
     public Timer.Sample startAccept() {
@@ -138,6 +146,7 @@ public class MatchStats {
     }
 
     public void recordFactCommit(String dealNo, Timer.Sample sample, String outcome) {
+        lastJournalBatchSize.set(1);
         if ("success".equals(outcome)) {
             registerPendingFact(dealNo);
         }
@@ -145,6 +154,7 @@ public class MatchStats {
     }
 
     public void recordFactCommitBatch(Collection<String> dealNos, Timer.Sample sample, String outcome) {
+        lastJournalBatchSize.set(dealNos.size());
         if ("success".equals(outcome) || "duplicate".equals(outcome)) {
             for (String dealNo : dealNos) {
                 registerPendingFact(dealNo);

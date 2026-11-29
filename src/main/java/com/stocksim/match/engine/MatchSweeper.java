@@ -65,6 +65,7 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
             return;
         }
         try {
+            dispatcher.calibrateStockStatuses();
             sweepOnce();
         } catch (Exception e) {
             log.error("撮合兜底扫描异常", e);

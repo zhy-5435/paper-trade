@@ -3,6 +3,7 @@ package com.stocksim.settlement.service;
 import com.stocksim.common.BizException;
 import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.lock.LockProvider;
+import com.stocksim.match.engine.MatchDispatcher;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.impl.OrderCancelService;
 import com.stocksim.position.mapper.UserPositionMapper;
@@ -41,6 +42,8 @@ class SettlementLeaderLockTest {
     @Mock
     private SettlementBatchMapper batchMapper;
     @Mock
+    private MatchDispatcher dispatcher;
+    @Mock
     private Lock leader;
 
     @Test
@@ -48,7 +51,7 @@ class SettlementLeaderLockTest {
         when(lockProvider.settlementLeaderLock()).thenReturn(leader);
         when(leader.tryLock(0, TimeUnit.SECONDS)).thenReturn(false);
         SettlementService service = new SettlementService(tradeOrderMapper, stockQuoteMapper, stockInfoMapper,
-                userPositionMapper, cacheClient, lockProvider, orderCancelService, batchMapper);
+                userPositionMapper, cacheClient, lockProvider, orderCancelService, batchMapper, dispatcher);
 
         assertThatThrownBy(service::run)
                 .isInstanceOf(BizException.class)

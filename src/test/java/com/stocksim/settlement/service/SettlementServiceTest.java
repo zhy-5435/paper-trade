@@ -36,6 +36,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.support.SimpleTransactionStatus;
@@ -58,6 +59,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -116,7 +118,7 @@ class SettlementServiceTest {
         OrderCancelService cancelService = new OrderCancelService(tradeOrderMapper, core,
                 dispatcher, new LocalLockProvider());
         service = new SettlementService(tradeOrderMapper, stockQuoteMapper, stockInfoMapper,
-                userPositionMapper, cacheClient, new LocalLockProvider(), cancelService, batchMapper);
+                userPositionMapper, cacheClient, new LocalLockProvider(), cancelService, batchMapper, dispatcher);
         lenient().when(transactionTemplate.execute(any())).thenAnswer(inv -> {
             TransactionCallback<?> callback = inv.getArgument(0);
             return callback.doInTransaction(new SimpleTransactionStatus());
@@ -247,6 +249,10 @@ class SettlementServiceTest {
         verify(batchMapper).advanceStep(created.getValue().getId(), SettlementBatch.STEP_TODAY_BUY_CLEARED);
         verify(batchMapper).finish(created.getValue().getId(), SettlementBatch.STEP_TODAY_BUY_CLEARED, "最小日切三步完成");
         verify(batchMapper, never()).markInterrupted(anyLong(), any());
+        InOrder barrierOrder = inOrder(dispatcher, batchMapper);
+        barrierOrder.verify(dispatcher).drainAndHalt();
+        barrierOrder.verify(batchMapper).finish(created.getValue().getId(), SettlementBatch.STEP_TODAY_BUY_CLEARED, "最小日切三步完成");
+        barrierOrder.verify(dispatcher).resume();
 
         verify(accountService).unfreeze(2L, new BigDecimal("1000.00"), "B1C4", "B1");
         verifyNoInteractions(positionService);
@@ -383,6 +389,7 @@ class SettlementServiceTest {
         verify(batchMapper, never()).finish(anyLong(), anyInt(), any());
         verify(batchMapper).markInterrupted(eq(BATCH_ID), contains("并发冲突"));
         verify(cacheClient, never()).deleteByPattern(any());
+        verify(dispatcher).resume();
     }
 
     @Test

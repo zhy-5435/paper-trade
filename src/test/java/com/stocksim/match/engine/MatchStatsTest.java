@@ -64,9 +64,10 @@ class MatchStatsTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         MatchStats stats = new MatchStats(registry, new MatchProperties());
 
-        stats.recordFactCommitBatch(List.of("D1"), stats.startFactCommit(), "duplicate");
+        stats.recordFactCommitBatch(List.of("D1", "D2", "D3"), stats.startFactCommit(), "duplicate");
 
-        assertThat(registry.get("match.pending.bookings").gauge().value()).isEqualTo(1);
+        assertThat(registry.get("match.pending.bookings").gauge().value()).isEqualTo(3);
+        assertThat(registry.get("match.journal.batch.size").gauge().value()).isEqualTo(3);
     }
 
     @Test

@@ -14,6 +14,8 @@ import com.stocksim.order.event.OrderCreatedEvent;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.OrderCancelCore;
 import com.stocksim.order.util.OrderStateMachine;
+import com.stocksim.stock.event.StockStatusChangedEvent;
+import io.micrometer.core.instrument.Gauge;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,8 +25,12 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -52,6 +58,8 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     private final Set<String> activeStocks = ConcurrentHashMap.newKeySet();
     private volatile boolean running;
     private volatile boolean failStopped;
+    private volatile boolean suspended;
+    private volatile boolean stopping;
 
     public StripedDispatcher(MatchProperties properties, OrderRegistry registry,
                              TradeOrderMapper tradeOrderMapper, DealRecordMapper dealRecordMapper,
@@ -75,6 +83,30 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         }
         dealJournal.setAckSink(this::submitJournalAck);
         dealJournal.setHaltHandler(this::failStop);
+        registerGauges();
+    }
+
+    private void registerGauges() {
+        if (stats.registry() == null) {
+            return;
+        }
+        for (StockMatchWorker worker : workers) {
+            Gauge.builder("match.queue.depth", worker, StockMatchWorker::queueSize)
+                    .tag("stripe", Integer.toString(worker.stripe())).register(stats.registry());
+            Gauge.builder("match.queue.capacity", worker, ignored -> properties.getQueueCapacity())
+                    .tag("stripe", Integer.toString(worker.stripe())).register(stats.registry());
+            Gauge.builder("match.pending.fact.qty", worker, StockMatchWorker::pendingFactTotal)
+                    .tag("stripe", Integer.toString(worker.stripe())).register(stats.registry());
+        }
+        Gauge.builder("match.journal.queue.depth", dealJournal, DealJournal::queueSize)
+                .register(stats.registry());
+        Gauge.builder("match.journal.pending.drafts", dealJournal, journal -> journal.pending())
+                .register(stats.registry());
+        Gauge.builder("match.deal.seq.lag", dealSeq, seq -> Math.max(0, seq.current() - seq.committed()))
+                .register(stats.registry());
+        Gauge.builder("match.running", this, dispatcher -> dispatcher.running ? 1 : 0).register(stats.registry());
+        Gauge.builder("match.fail.stopped", this, dispatcher -> dispatcher.failStopped ? 1 : 0).register(stats.registry());
+        Gauge.builder("match.suspended", this, dispatcher -> dispatcher.suspended ? 1 : 0).register(stats.registry());
     }
 
     @PostConstruct
@@ -83,6 +115,10 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         activeStocks.clear();
         for (StockMatchWorker worker : workers) {
             worker.clear();
+        }
+        Map<String, Integer> statuses = stockStatusReader.refresh();
+        for (StockMatchWorker worker : workers) {
+            worker.seedStatuses(statuses);
         }
         Long max = dealRecordMapper.selectMaxDealSeq();
         dealSeq.init(max == null ? 0L : max);
@@ -121,6 +157,21 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         }
     }
 
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onStockStatusChanged(StockStatusChangedEvent event) {
+        applyStockStatus(event.stockCode(), event.status());
+    }
+
+    @Override
+    public void calibrateStockStatuses() {
+        stockStatusReader.refresh().forEach(this::applyStockStatus);
+    }
+
+    private void applyStockStatus(String stockCode, Integer status) {
+        stockStatusReader.update(stockCode, status);
+        offer(new MatchCommand.StatusCmd(stockCode, status, MDC.get("traceId")));
+    }
+
     @Override
     public void dispatch(OrderCreatedEvent event) {
         activeStocks.add(event.stockCode());
@@ -145,8 +196,13 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     }
 
     private void offer(MatchCommand command) {
-        if (!running) {
+        if (!running || failStopped || stopping) {
             log.warn("撮合器未运行，命令留待 Sweeper, command={}", command.getClass().getSimpleName());
+            return;
+        }
+        if (suspended && !(command instanceof MatchCommand.CancelCmd
+                || command instanceof MatchCommand.ExpireCmd
+                || command instanceof MatchCommand.StatusCmd)) {
             return;
         }
         StockMatchWorker worker = command.stockCode() == null ? null : workerFor(command.stockCode());
@@ -215,7 +271,27 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
 
     @Override
     public void drainAndHalt() {
-        stop();
+        if (failStopped) {
+            throw new IllegalStateException("撮合器处于 fail-stop，不能执行日切屏障");
+        }
+        if (suspended) {
+            return;
+        }
+        if (!running) {
+            throw new IllegalStateException("撮合器未运行，不能执行日切屏障");
+        }
+        suspended = true;
+        try {
+            awaitWorkerBarriers();
+            if (!dealJournal.awaitIdle(3_000)) {
+                throw new IllegalStateException("DealJournal 3 秒内未排空，取消日切");
+            }
+            awaitWorkerBarriers();
+            log.info("striped 日切屏障完成: 撮合已暂停，Journal 与 stripe 在途命令已排空");
+        } catch (RuntimeException e) {
+            suspended = false;
+            throw e;
+        }
     }
 
     @Override
@@ -224,7 +300,42 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
             resumeFromHalt();
             return;
         }
+        if (!suspended) {
+            start();
+            return;
+        }
+        suspended = false;
         start();
+        for (String stockCode : activeStocks) {
+            tick(stockCode);
+        }
+        log.info("striped 日切屏障解除: 恢复撮合, 股票 {} 只", activeStocks.size());
+    }
+
+    private void awaitWorkerBarriers() {
+        List<CompletableFuture<Void>> barriers = new ArrayList<>(workers.length);
+        for (StockMatchWorker worker : workers) {
+            CompletableFuture<Void> barrier = new CompletableFuture<>();
+            barriers.add(barrier);
+            if (!worker.submit(new MatchCommand.BarrierCmd(MDC.get("traceId"), barrier))) {
+                barrier.completeExceptionally(new IllegalStateException("stripe 队列已满，无法建立日切屏障"));
+            }
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        for (CompletableFuture<Void> barrier : barriers) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                throw new IllegalStateException("stripe 2 秒内未排空，取消日切");
+            }
+            try {
+                barrier.get(remaining, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("日切屏障等待被中断", e);
+            } catch (Exception e) {
+                throw new IllegalStateException("stripe 日切屏障失败", e);
+            }
+        }
     }
 
     private void resumeFromHalt() {
@@ -235,6 +346,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         rebuild();
         dealJournal.resumeFromHalt();
         failStopped = false;
+        suspended = false;
         start();
         for (String stockCode : activeStocks) {
             tick(stockCode);
@@ -247,11 +359,38 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         return stats;
     }
 
+    public Map<String, Object> statsSnapshot() {
+        List<Map<String, Object>> stripes = new ArrayList<>(workers.length);
+        for (StockMatchWorker worker : workers) {
+            Map<String, Object> stripe = new LinkedHashMap<>();
+            stripe.put("stripe", worker.stripe());
+            stripe.put("queueDepth", worker.queueSize());
+            stripe.put("queueCapacity", properties.getQueueCapacity());
+            stripe.put("outstanding", worker.outstanding());
+            stripe.put("pendingFactQty", worker.pendingFactTotal());
+            stripes.add(stripe);
+        }
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("running", running);
+        snapshot.put("failStopped", failStopped);
+        snapshot.put("suspended", suspended);
+        snapshot.put("activeStocks", activeStocks.size());
+        snapshot.put("stripes", stripes);
+        snapshot.put("journalPending", dealJournal.pending());
+        snapshot.put("journalQueueCapacity", properties.getJournal().getQueueCapacity());
+        snapshot.put("dealSeqCurrent", dealSeq.current());
+        snapshot.put("dealSeqCommitted", dealSeq.committed());
+        snapshot.put("dealSeqLag", Math.max(0, dealSeq.current() - dealSeq.committed()));
+        snapshot.put("pendingFactQty", pendingFactQty());
+        return snapshot;
+    }
+
     @Override
     public void start() {
         if (running || failStopped || !dealJournal.start()) {
             return;
         }
+        stopping = false;
         running = true;
         for (StockMatchWorker worker : workers) {
             worker.start();
@@ -260,12 +399,70 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
 
     @Override
     public void stop() {
+        if (stopping) {
+            return;
+        }
         if (!running) {
             return;
         }
+        stopping = true;
         running = false;
-        stopWorkers();
+        log.info("striped 优雅停机开始: 拒收新命令，排空 worker 在途命令");
+        if (!awaitWorkerCommands(2_000)) {
+            log.warn("striped worker 2 秒内未排空命令，继续尽力停机: stripePending={}", pendingWorkerCommands());
+        }
+        log.info("striped worker 首轮排空完成: journalPending={}, stripePending={}",
+                dealJournal.pending(), pendingWorkerCommands());
         dealJournal.stop();
+        if (!awaitWorkerIdle(2_000)) {
+            log.warn("striped worker 2 秒内未处理最终 Ack: journalPending={}, stripePending={}, pendingFactQty={}",
+                    dealJournal.pending(), pendingWorkerCommands(), pendingFactQty());
+        } else {
+            log.info("striped worker 最终 Ack 排空完成: journalPending={}, stripePending={}, pendingFactQty={}",
+                    dealJournal.pending(), pendingWorkerCommands(), pendingFactQty());
+        }
+        stopWorkers();
+        log.info("striped 优雅停机结束: journalPending={}, stripePending={}, pendingFactQty={}",
+                dealJournal.pending(), pendingWorkerCommands(), pendingFactQty());
+        stopping = false;
+    }
+
+    private long pendingWorkerCommands() {
+        long pending = 0;
+        for (StockMatchWorker worker : workers) {
+            pending += worker.outstanding();
+        }
+        return pending;
+    }
+
+    private long pendingFactQty() {
+        long pending = 0;
+        for (StockMatchWorker worker : workers) {
+            pending += worker.pendingFactTotal();
+        }
+        return pending;
+    }
+
+    private boolean awaitWorkerCommands(long timeoutMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        for (StockMatchWorker worker : workers) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0 || !worker.awaitCommands(TimeUnit.NANOSECONDS.toMillis(remaining))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean awaitWorkerIdle(long timeoutMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        for (StockMatchWorker worker : workers) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0 || !worker.awaitIdle(TimeUnit.NANOSECONDS.toMillis(remaining))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void stopWorkers() {
@@ -296,6 +493,10 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
 
     boolean isFailStopped() {
         return failStopped;
+    }
+
+    boolean isSuspended() {
+        return suspended;
     }
 
     long pending() {

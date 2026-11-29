@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -245,6 +246,27 @@ class DealJournalTest {
 
         assertThat(acks).hasSize(1);
         assertThat(haltReason.get()).isNull();
+    }
+
+    @Test
+    void stopDrainsInFlightBatchBeforeReturning() throws Exception {
+        testHooks.pauseJournal();
+        journal.start();
+        assertThat(journal.offer(draft("D1", 1, 0, "B1", "S1", 100))).isTrue();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var stopped = executor.submit(journal::stop);
+            assertThatThrownBy(() -> stopped.get(100, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            testHooks.resumeJournal();
+            stopped.get(2, TimeUnit.SECONDS);
+            verify(dealRecordMapper).insertBatch(anyList());
+            assertThat(journal.pending()).isZero();
+            assertThat(acks).hasSize(1);
+        } finally {
+            testHooks.resumeJournal();
+            executor.shutdownNow();
+        }
     }
 
     @Test
