@@ -5,6 +5,7 @@ import com.stocksim.account.entity.FundFlow;
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.common.BizException;
 import com.stocksim.common.BizNoGenerator;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.engine.MatchStats;
@@ -90,6 +91,13 @@ public class DealBookingTaskService {
         }
     }
 
+    public boolean isBooked(String dealNo, boolean buy) {
+        DealBookingTask task = taskMapper.selectOne(new LambdaQueryWrapper<DealBookingTask>()
+                .eq(DealBookingTask::getDealNo, dealNo)
+                .eq(DealBookingTask::getSide, side(buy)));
+        return task != null && task.getStatus() == DealBookingTask.STATUS_BOOKED;
+    }
+
     /** 可重试失败：累计尝试次数与原因，状态保持 1 由 MQ 继续重试/补偿兜底 */
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public void markFailure(String dealNo, boolean buy, String reason) {
@@ -98,8 +106,13 @@ public class DealBookingTaskService {
 
     /** 确定性失败/死信耗尽：置 3 停止自动重发，转人工补记 */
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
-    public void markFailed(String dealNo, boolean buy, String reason) {
-        taskMapper.markFailed(dealNo, side(buy), truncate(reason));
+    public boolean markFailed(String dealNo, boolean buy, String reason) {
+        return taskMapper.markFailed(dealNo, side(buy), truncate(reason)) > 0;
+    }
+
+    /** 同步记账使用保存点回滚单侧改动后，在成交事实所在事务内转人工 */
+    public boolean markFailedInCurrentTransaction(String dealNo, boolean buy, String reason) {
+        return taskMapper.markFailed(dealNo, side(buy), truncate(reason)) > 0;
     }
 
     /** 补偿驱动：扫所有待记账任务（不设时间窗，重试至记账成功或转人工） */
@@ -167,6 +180,9 @@ public class DealBookingTaskService {
      */
     public static boolean isDeterministicFailure(Throwable e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof BookingInvariantException) {
+                return true;
+            }
             if (t instanceof DataIntegrityViolationException && t.getCause() instanceof SQLException sql) {
                 if (sql.getErrorCode() == MYSQL_CHECK_CONSTRAINT_VIOLATED) {
                     return true;

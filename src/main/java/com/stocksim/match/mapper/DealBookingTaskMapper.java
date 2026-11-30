@@ -36,7 +36,7 @@ public interface DealBookingTaskMapper extends BaseMapper<DealBookingTask> {
 
     @Update("UPDATE deal_booking_task SET status = 3, attempt_count = attempt_count + 1, "
             + "last_error = #{reason}, last_attempt_time = NOW(3) "
-            + "WHERE deal_no = #{dealNo} AND side = #{side} AND status = 1")
+            + "WHERE deal_no = #{dealNo} AND side = #{side} AND status IN (1, 3)")
     int markFailed(@Param("dealNo") String dealNo, @Param("side") int side, @Param("reason") String reason);
 
     @Update("UPDATE deal_booking_task SET status = 1, attempt_count = 0, last_error = NULL "

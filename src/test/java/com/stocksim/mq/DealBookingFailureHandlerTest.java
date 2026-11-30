@@ -1,7 +1,9 @@
 package com.stocksim.mq;
 
 import com.stocksim.common.BizException;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
+import com.stocksim.common.alarm.AlertNotifier;
 import com.stocksim.match.service.DealBookingTaskService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,18 +20,21 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class DealBookingFailureHandlerTest {
 
     @Mock
     private DealBookingTaskService taskService;
+    @Mock
+    private AlertNotifier alertNotifier;
 
     private DealBookingFailureHandler handler;
 
     @BeforeEach
     void setUp() {
-        handler = new DealBookingFailureHandler(taskService);
+        handler = new DealBookingFailureHandler(taskService, alertNotifier);
     }
 
     private static DataIntegrityViolationException checkViolation() {
@@ -38,9 +43,51 @@ class DealBookingFailureHandlerTest {
     }
 
     @Test
-    void deterministicFailureMarkedFailedAndAcked() {
+    void deterministicFailureMarkedFailedAlertedAndAcked() {
+        when(taskService.markFailed(eq("D1"), eq(true), anyString())).thenReturn(true);
         assertThat(handler.handle("D1", true, checkViolation())).isTrue();
         verify(taskService).markFailed(eq("D1"), eq(true), anyString());
+        verify(alertNotifier).send(anyString(), anyString());
+    }
+
+    @Test
+    void invariantFailureIsDeterministicAndNeverRetried() {
+        when(taskService.markFailed(eq("D1"), eq(false), anyString())).thenReturn(true);
+        assertThat(handler.handle("D1", false, new BookingInvariantException("冻结不足"))).isTrue();
+        verify(taskService).markFailed(eq("D1"), eq(false), anyString());
+        verify(taskService, org.mockito.Mockito.never()).markFailure(anyString(), anyBoolean(), anyString());
+        verify(alertNotifier).send(anyString(), anyString());
+    }
+
+    @Test
+    void currentTransactionFailureMarksTaskAndAlerts() {
+        when(taskService.markFailedInCurrentTransaction(eq("D1"), eq(true), anyString())).thenReturn(true);
+        assertThat(handler.handleInCurrentTransaction("D1", true,
+                new BookingInvariantException("冻结不足"))).isTrue();
+        verify(taskService).markFailedInCurrentTransaction(eq("D1"), eq(true), anyString());
+        verify(taskService, org.mockito.Mockito.never()).markFailed(anyString(), anyBoolean(), anyString());
+        verify(alertNotifier).send(anyString(), anyString());
+    }
+
+    @Test
+    void currentTransactionMarkerFailureDoesNotAcknowledge() {
+        when(taskService.markFailedInCurrentTransaction(eq("D1"), eq(false), anyString())).thenReturn(false);
+        assertThat(handler.handleInCurrentTransaction("D1", false,
+                new BookingInvariantException("冻结不足"))).isFalse();
+        verify(alertNotifier).send(anyString(), anyString());
+    }
+
+    @Test
+    void duplicateDeliveryAfterSuccessfulBookingIsAcknowledgedWithoutAlertOrRetry() {
+        when(taskService.markFailed(eq("D1"), eq(true), anyString())).thenReturn(false);
+        when(taskService.isBooked("D1", true)).thenReturn(true);
+
+        assertThat(handler.handle("D1", true, new BookingInvariantException("订单已终态"))).isTrue();
+
+        verify(taskService).markFailed(eq("D1"), eq(true), anyString());
+        verify(taskService).isBooked("D1", true);
+        verify(taskService, org.mockito.Mockito.never()).markFailure(anyString(), anyBoolean(), anyString());
+        verify(alertNotifier, org.mockito.Mockito.never()).send(anyString(), anyString());
     }
 
     @Test
@@ -51,9 +98,10 @@ class DealBookingFailureHandlerTest {
     }
 
     @Test
-    void markerFailureDoesNotMaskOriginalException() {
+    void markerFailureDoesNotAckAndStillAlerts() {
         doThrow(new IllegalStateException("db down"))
                 .when(taskService).markFailed(eq("D1"), anyBoolean(), anyString());
-        assertThat(handler.handle("D1", true, checkViolation())).isTrue();
+        assertThat(handler.handle("D1", true, checkViolation())).isFalse();
+        verify(alertNotifier).send(anyString(), anyString());
     }
 }

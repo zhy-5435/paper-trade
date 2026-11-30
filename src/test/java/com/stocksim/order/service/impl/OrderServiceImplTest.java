@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stocksim.account.dto.AccountResponse;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.BizException;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
 import com.stocksim.common.TradingSession;
@@ -540,6 +541,43 @@ class OrderServiceImplTest {
         when(tradeOrderMapper.updateById(any(TradeOrder.class))).thenReturn(0);
 
         assertThat(orderService.casTransit(current, 3, new TradeOrder(), 1, null)).isFalse();
+        verify(orderStatusLogMapper, never()).insert(any(OrderStatusLog.class));
+    }
+
+    @Test
+    void bookTransit更新后当前读判定终态并写日志() {
+        TradeOrder current = existingOrder();
+        TradeOrder after = existingOrder();
+        after.setMatchedQty(100L);
+        after.setMatchedAmount(new BigDecimal("1000.00"));
+        after.setFeeAmount(new BigDecimal("5.00"));
+        after.setFrozenAmount(BigDecimal.ZERO);
+        after.setStatus(3);
+        when(tradeOrderMapper.bookBuy("O999", 2L, 100L, new BigDecimal("1000.00"),
+                new BigDecimal("5.00"), new BigDecimal("1005.00"))).thenReturn(1);
+        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("O999", 2L)).thenReturn(after);
+
+        TradeOrder result = orderService.bookTransit(current, 100L, new BigDecimal("1000.00"),
+                new BigDecimal("5.00"), new BigDecimal("1005.00"), true);
+
+        assertThat(result).isSameAs(after);
+        ArgumentCaptor<OrderStatusLog> captor = ArgumentCaptor.forClass(OrderStatusLog.class);
+        verify(orderStatusLogMapper).insert(captor.capture());
+        assertThat(captor.getValue().getFromStatus()).isEqualTo(1);
+        assertThat(captor.getValue().getToStatus()).isEqualTo(3);
+        assertThat(captor.getValue().getChangeType()).isEqualTo(1);
+    }
+
+    @Test
+    void bookTransit条件更新0行_5001且不写日志() {
+        TradeOrder current = existingOrder();
+        when(tradeOrderMapper.bookSell("O999", 2L, 200L, new BigDecimal("2000.00"), BigDecimal.ZERO)).thenReturn(0);
+        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("O999", 2L)).thenReturn(current);
+
+        assertThatThrownBy(() -> orderService.bookTransit(current, 200L, new BigDecimal("2000.00"),
+                BigDecimal.ZERO, BigDecimal.ZERO, false))
+                .isInstanceOfSatisfying(BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
         verify(orderStatusLogMapper, never()).insert(any(OrderStatusLog.class));
     }
 

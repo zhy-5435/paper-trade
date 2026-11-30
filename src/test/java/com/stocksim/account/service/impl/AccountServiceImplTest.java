@@ -260,15 +260,13 @@ class AccountServiceImplTest {
 
     @Test
     void 买入扣款_扣余额同时按比例解冻() {
-        when(userAccountMapper.selectOne(any())).thenReturn(account("100000.00", "2005.00"));
-        when(userAccountMapper.updateById(any(UserAccount.class))).thenReturn(1);
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("100000.00", "2005.00"));
+        when(userAccountMapper.deductForBooking(2L, new BigDecimal("980.00"), new BigDecimal("1002.50"))).thenReturn(1);
 
         accountService.deduct(2L, new BigDecimal("980.00"), new BigDecimal("1002.50"), "D1B5", "D1");
 
-        ArgumentCaptor<UserAccount> updateCaptor = ArgumentCaptor.forClass(UserAccount.class);
-        verify(userAccountMapper).updateById(updateCaptor.capture());
-        assertThat(updateCaptor.getValue().getBalance()).isEqualByComparingTo("99020.00");
-        assertThat(updateCaptor.getValue().getFrozenAmount()).isEqualByComparingTo("1002.50");
+        verify(userAccountMapper).deductForBooking(2L, new BigDecimal("980.00"), new BigDecimal("1002.50"));
+        verify(userAccountMapper, never()).updateById(any(UserAccount.class));
 
         ArgumentCaptor<FundFlow> flowCaptor = ArgumentCaptor.forClass(FundFlow.class);
         verify(fundFlowMapper).insert(flowCaptor.capture());
@@ -276,16 +274,22 @@ class AccountServiceImplTest {
         assertThat(flow.getFlowType()).isEqualTo(5);
         assertThat(flow.getChangeBalance()).isEqualByComparingTo("-980.00");
         assertThat(flow.getChangeFrozen()).isEqualByComparingTo("-1002.50");
+        assertThat(flow.getBalanceBefore()).isEqualByComparingTo("100000.00");
+        assertThat(flow.getBalanceAfter()).isEqualByComparingTo("99020.00");
+        assertThat(flow.getFrozenBefore()).isEqualByComparingTo("2005.00");
+        assertThat(flow.getFrozenAfter()).isEqualByComparingTo("1002.50");
         assertThat(flow.getBizType()).isEqualTo(2);
     }
 
     @Test
     void 卖出入账() {
-        when(userAccountMapper.selectOne(any())).thenReturn(account("0.00", "0.00"));
-        when(userAccountMapper.updateById(any(UserAccount.class))).thenReturn(1);
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("0.00", "0.00"));
+        when(userAccountMapper.creditForBooking(2L, new BigDecimal("984.50"))).thenReturn(1);
 
         accountService.credit(2L, new BigDecimal("984.50"), "D1S6", "D1");
 
+        verify(userAccountMapper).creditForBooking(2L, new BigDecimal("984.50"));
+        verify(userAccountMapper, never()).updateById(any(UserAccount.class));
         ArgumentCaptor<FundFlow> flowCaptor = ArgumentCaptor.forClass(FundFlow.class);
         verify(fundFlowMapper).insert(flowCaptor.capture());
         assertThat(flowCaptor.getValue().getFlowType()).isEqualTo(6);
@@ -294,16 +298,44 @@ class AccountServiceImplTest {
 
     @Test
     void 手续费独立流水() {
-        when(userAccountMapper.selectOne(any())).thenReturn(account("1000.00", "0.00"));
-        when(userAccountMapper.updateById(any(UserAccount.class))).thenReturn(1);
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("1000.00", "0.00"));
+        when(userAccountMapper.feeForBooking(2L, new BigDecimal("5.00"))).thenReturn(1);
 
         accountService.fee(2L, new BigDecimal("5.00"), "D1B7", "D1");
 
+        verify(userAccountMapper).feeForBooking(2L, new BigDecimal("5.00"));
+        verify(userAccountMapper, never()).updateById(any(UserAccount.class));
         ArgumentCaptor<FundFlow> flowCaptor = ArgumentCaptor.forClass(FundFlow.class);
         verify(fundFlowMapper).insert(flowCaptor.capture());
         assertThat(flowCaptor.getValue().getFlowType()).isEqualTo(7);
         assertThat(flowCaptor.getValue().getChangeBalance()).isEqualByComparingTo("-5.00");
         assertThat(flowCaptor.getValue().getBalanceAfter()).isEqualByComparingTo("995.00");
+    }
+
+    @Test
+    void 买入扣款条件更新0行_5001且仅失败回读一次() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("1000.00", "10.00"));
+        when(userAccountMapper.deductForBooking(2L, new BigDecimal("20.00"), new BigDecimal("10.00"))).thenReturn(0);
+        when(userAccountMapper.selectOne(any())).thenReturn(account("1000.00", "10.00"));
+
+        assertThatThrownBy(() -> accountService.deduct(2L, new BigDecimal("20.00"), new BigDecimal("10.00"), "D1B5", "D1"))
+                .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
+        verify(userAccountMapper).selectOne(any());
+        verify(fundFlowMapper, never()).insert(any(FundFlow.class));
+    }
+
+    @Test
+    void 手续费条件更新0行_5001且仅失败回读一次() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("100.00", "90.00"));
+        when(userAccountMapper.feeForBooking(2L, new BigDecimal("20.00"))).thenReturn(0);
+        when(userAccountMapper.selectOne(any())).thenReturn(account("100.00", "90.00"));
+
+        assertThatThrownBy(() -> accountService.fee(2L, new BigDecimal("20.00"), "D1B7", "D1"))
+                .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
+        verify(userAccountMapper).selectOne(any());
+        verify(fundFlowMapper, never()).insert(any(FundFlow.class));
     }
 
     @Test

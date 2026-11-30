@@ -5,6 +5,7 @@ import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.TradeOrder;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 public interface OrderService {
@@ -22,4 +23,7 @@ public interface OrderService {
      * 成功流转同事务写 order_status_log：changeType 1撮合 2用户撤单 3过期撤单 4清算；系统操作 operatorId 为空。
      */
     boolean casTransit(TradeOrder current, int toStatus, TradeOrder update, int changeType, Long operatorId);
+
+    TradeOrder bookTransit(TradeOrder current, long qty, BigDecimal amount, BigDecimal fee,
+                           BigDecimal unfreeze, boolean buy);
 }

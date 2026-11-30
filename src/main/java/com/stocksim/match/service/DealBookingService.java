@@ -6,9 +6,8 @@ import com.stocksim.account.entity.FundFlow;
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.Amounts;
-import com.stocksim.common.BizException;
 import com.stocksim.common.BizNoGenerator;
-import com.stocksim.common.ErrorCode;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealOrderDaily;
 import com.stocksim.match.mapper.DealOrderDailyMapper;
@@ -61,7 +60,7 @@ public class DealBookingService {
         if (alreadyBooked(ctx.dealNo(), true)) {
             return;
         }
-        TradeOrder buy = requireOpenOrder(ctx.buyerOrderNo());
+        TradeOrder buy = requireOpenOrder(ctx.buyerOrderNo(), ctx.buyerUserId());
         bookBuy(ctx, buy);
     }
 
@@ -71,7 +70,7 @@ public class DealBookingService {
         if (alreadyBooked(ctx.dealNo(), false)) {
             return;
         }
-        TradeOrder sell = requireOpenOrder(ctx.sellerOrderNo());
+        TradeOrder sell = requireOpenOrder(ctx.sellerOrderNo(), ctx.sellerUserId());
         bookSell(ctx, sell);
     }
 
@@ -91,7 +90,7 @@ public class DealBookingService {
         long qty = ctx.dealQty();
         long remainBefore = buy.getEntrustQty() - buy.getMatchedQty();
         if (remainBefore < qty) {
-            throw new BizException(ErrorCode.MATCH_CONFLICT, "订单剩余数量不足，待重试");
+            throw new BookingInvariantException("订单剩余数量不足，禁止超撮, orderNo=" + buy.getOrderNo());
         }
         BigDecimal amount = Amounts.round2(ctx.dealPrice().multiply(BigDecimal.valueOf(qty)));
         BigDecimal cumAmount = buy.getMatchedAmount().add(amount);
@@ -120,7 +119,7 @@ public class DealBookingService {
         long qty = ctx.dealQty();
         long remainBefore = sell.getEntrustQty() - sell.getMatchedQty();
         if (remainBefore < qty) {
-            throw new BizException(ErrorCode.MATCH_CONFLICT, "订单剩余数量不足，待重试");
+            throw new BookingInvariantException("订单剩余数量不足，禁止超撮, orderNo=" + sell.getOrderNo());
         }
         BigDecimal amount = Amounts.round2(ctx.dealPrice().multiply(BigDecimal.valueOf(qty)));
         BigDecimal cumAmount = sell.getMatchedAmount().add(amount);
@@ -140,12 +139,12 @@ public class DealBookingService {
         bookingTaskService.markBooked(ctx.dealNo(), false);
     }
 
-    public TradeOrder requireOpenOrder(String orderNo) {
-        TradeOrder order = tradeOrderMapper.selectOne(
-                new LambdaQueryWrapper<TradeOrder>().eq(TradeOrder::getOrderNo, orderNo));
+    public TradeOrder requireOpenOrder(String orderNo, Long userId) {
+        TradeOrder order = tradeOrderMapper.selectByOrderNoAndUserIdForUpdate(orderNo, userId);
         if (order == null || (order.getStatus() != OrderStateMachine.PENDING
                 && order.getStatus() != OrderStateMachine.PARTIAL_FILLED)) {
-            throw new BizException(ErrorCode.MATCH_CONFLICT, "订单状态已变化，待重试");
+            throw new BookingInvariantException("订单不存在或已终态，禁止继续记账, orderNo=" + orderNo
+                    + ", userId=" + userId);
         }
         return order;
     }
@@ -168,20 +167,7 @@ public class DealBookingService {
 
     private void transitOrder(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee,
                               BigDecimal unfreeze, boolean buy) {
-        boolean full = order.getMatchedQty() + qty == order.getEntrustQty();
-        TradeOrder update = new TradeOrder();
-        update.setMatchedQty(order.getMatchedQty() + qty);
-        update.setMatchedAmount(order.getMatchedAmount().add(amount));
-        update.setFeeAmount(order.getFeeAmount().add(fee));
-        if (buy) {
-            update.setFrozenAmount(order.getFrozenAmount().subtract(unfreeze));
-        } else {
-            update.setFrozenQty(order.getFrozenQty() - qty);
-        }
-        int toStatus = full ? OrderStateMachine.FILLED : OrderStateMachine.PARTIAL_FILLED;
-        if (!orderService.casTransit(order, toStatus, update, 1, null)) {
-            throw new BizException(ErrorCode.MATCH_CONFLICT, "订单CAS冲突，待重试");
-        }
+        orderService.bookTransit(order, qty, amount, fee, unfreeze, buy);
     }
 
     private void accumulateDaily(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee) {

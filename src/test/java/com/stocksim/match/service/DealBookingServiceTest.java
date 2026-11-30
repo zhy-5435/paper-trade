@@ -2,7 +2,7 @@ package com.stocksim.match.service;
 
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.account.service.AccountService;
-import com.stocksim.common.BizException;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.match.engine.DealContext;
@@ -27,7 +27,9 @@ import java.time.LocalDate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
@@ -65,8 +67,8 @@ class DealBookingServiceTest {
                 orderService, accountService, positionService, new FeeCalculator(new TradeProperties()),
                 bookingTaskService);
         lenient().when(fundFlowMapper.selectCount(any())).thenReturn(0L);
-        lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
-                .thenReturn(true);
+        lenient().when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new TradeOrder());
     }
 
     private TradeOrder buyOrder(long entrust, long matched, String frozen) {
@@ -141,14 +143,13 @@ class DealBookingServiceTest {
     }
 
     @Test
-    void consumeBuyTerminalOrderNotBookedThrowsConflict() {
-        // 幂等前置漏网（无流水）+ 终态订单 → requireOpenOrder 防御抛 MATCH_CONFLICT
+    void consumeBuyTerminalOrderNotBookedThrowsInvariantFailure() {
         TradeOrder filled = buyOrder(100, 100, "0.00");
         filled.setStatus(OrderStateMachine.FILLED);
-        when(tradeOrderMapper.selectOne(any())).thenReturn(filled);
+        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("B1", 1L)).thenReturn(filled);
         assertThatThrownBy(() -> service.consumeBuy(ctx("9.90", 100)))
-                .isInstanceOfSatisfying(BizException.class,
-                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MATCH_CONFLICT));
+                .isInstanceOfSatisfying(BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
         verifyNoInteractions(accountService, positionService);
     }
 
@@ -156,7 +157,7 @@ class DealBookingServiceTest {
     void consumeBuyFullFillNumeric() {
         // §6.3 买方：成交 @9.90×100=990，扣款 990 + 佣金 5，解冻全部 1015，持仓 100
         TradeOrder buy = buyOrder(100, 0, "1015.00");
-        when(tradeOrderMapper.selectOne(any())).thenReturn(buy);
+        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("B1", 1L)).thenReturn(buy);
         service.consumeBuy(ctx("9.90", 100));
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
@@ -165,10 +166,8 @@ class DealBookingServiceTest {
         verify(positionService).addOnBuy(eq(1L), eq(STOCK), eq(100L), eq(TRADE_DATE),
                 eq(new BigDecimal("990.00")), eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")),
                 eq("D1B1"), eq("D1"));
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
-        assertThat(update.getValue().getMatchedQty()).isEqualTo(100);
-        assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("0.00");
+        verify(orderService).bookTransit(buy, 100L, new BigDecimal("990.00"), new BigDecimal("5.00"),
+                new BigDecimal("1015.00"), true);
         verify(bookingTaskService).markBooked("D1", true);
     }
 
@@ -176,16 +175,15 @@ class DealBookingServiceTest {
     void consumeSellFullFillNumeric() {
         // §6.3 卖方：入 990 −（佣金 5 + 印花税 0.50）= 984.50，减仓解冻 100
         TradeOrder sell = sellOrder(100, 0, 100);
-        when(tradeOrderMapper.selectOne(any())).thenReturn(sell);
+        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("S1", 2L)).thenReturn(sell);
         service.consumeSell(ctx("9.90", 100));
 
         verify(positionService).reduceOnSell(eq(2L), eq(STOCK), eq(100L), eq(new BigDecimal("9.90")),
                 eq("D1S2"), eq("D1"));
         verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"));
         verify(accountService).fee(eq(2L), eq(new BigDecimal("5.50")), eq("D1S7"), eq("D1"));
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(eq(sell), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
-        assertThat(update.getValue().getFrozenQty()).isZero();
+        verify(orderService).bookTransit(sell, 100L, new BigDecimal("990.00"), new BigDecimal("5.50"),
+                BigDecimal.ZERO, false);
         verify(bookingTaskService).markBooked("D1", false);
     }
 
@@ -196,9 +194,8 @@ class DealBookingServiceTest {
         service.bookBuy(ctx("9.80", 100), buy);
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
                 eq("D1B5"), eq("D1"));
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.PARTIAL_FILLED), update.capture(), eq(1), isNull());
-        assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("1002.50");
+        verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("0.25"),
+                new BigDecimal("1002.50"), true);
         // FUN-01：非末笔只按累计金额费率计收，不触发最低佣金
         verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"));
     }
@@ -214,10 +211,8 @@ class DealBookingServiceTest {
 
         verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"));
         verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"));
-        ArgumentCaptor<TradeOrder> updates = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService, org.mockito.Mockito.times(2))
-                .casTransit(any(TradeOrder.class), anyInt(), updates.capture(), eq(1), isNull());
-        assertThat(updates.getAllValues().get(1).getFeeAmount()).isEqualByComparingTo("5.00");
+        verify(orderService).bookTransit(second, 100L, new BigDecimal("1000.00"), new BigDecimal("4.75"),
+                new BigDecimal("1002.50"), true);
     }
 
     @Test
@@ -243,9 +238,8 @@ class DealBookingServiceTest {
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
                 eq("D2B5"), eq("D2"));
         verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"));
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
-        assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("0.00");
+        verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("4.75"),
+                new BigDecimal("1002.50"), true);
     }
 
     @Test
@@ -258,21 +252,22 @@ class DealBookingServiceTest {
     }
 
     @Test
-    void bookBuyCasConflictThrowsMatchConflict() {
+    void bookBuyOrderUpdateFailurePropagatesInvariantException() {
         TradeOrder buy = buyOrder(100, 0, "1015.00");
-        when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
-                .thenReturn(false);
+        when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
+                .thenThrow(new BookingInvariantException("订单超撮"));
         assertThatThrownBy(() -> service.bookBuy(ctx("9.90", 100), buy))
-                .isInstanceOfSatisfying(BizException.class,
-                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MATCH_CONFLICT));
+                .isInstanceOfSatisfying(BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
+        verify(bookingTaskService, never()).markBooked(anyString(), anyBoolean());
     }
 
     @Test
-    void bookBuyInsufficientRemainThrowsMatchConflict() {
+    void bookBuyInsufficientRemainThrowsInvariantFailure() {
         TradeOrder buy = buyOrder(100, 0, "1015.00");
         assertThatThrownBy(() -> service.bookBuy(ctx("9.90", 200), buy))
-                .isInstanceOfSatisfying(BizException.class,
-                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MATCH_CONFLICT));
+                .isInstanceOfSatisfying(BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
         verifyNoInteractions(accountService, positionService);
     }
 

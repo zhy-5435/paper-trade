@@ -10,10 +10,12 @@ const duration = Number(durationArg);
 const arrivalRate = Number(process.env.ARRIVAL_RATE || 0);
 const rampTime = Number(process.env.RAMP_TIME || 5);
 const warmupSeconds = Number(process.env.LOAD_WARMUP_SECONDS || 3);
+const startupWarmupSeconds = Number(process.env.STARTUP_WARMUP_SECONDS || 0);
 const maxThreads = scenario === 'S2' ? 100 : 200;
 if (!/^S[1-4]$/.test(scenario || '') || !Number.isInteger(threads) || threads < 1 || threads > maxThreads
   || !Number.isInteger(duration) || duration < 1 || !Number.isFinite(arrivalRate) || arrivalRate < 0
-  || !Number.isInteger(rampTime) || rampTime < 0 || !Number.isInteger(warmupSeconds) || warmupSeconds < 0) {
+  || !Number.isInteger(rampTime) || rampTime < 0 || !Number.isInteger(warmupSeconds) || warmupSeconds < 0
+  || !Number.isInteger(startupWarmupSeconds) || startupWarmupSeconds < 0) {
   throw new Error('usage: node loadtest/run-scenario.cjs S1|S3|S4 threads duration [apache-jmeter-directory]; S2 uses independent two-user driver pairs');
 }
 const label = process.env.RUN_LABEL || scenario;
@@ -129,6 +131,8 @@ async function snapshot() {
     bookingSellCount: await value('booking.lag', [`mode:${matchMode}`, 'side:sell']),
     bookingBuyP99Ms: await percentile('booking.lag.percentile', [`mode:${matchMode}`, 'side:buy', 'phi:0.99']),
     bookingSellP99Ms: await percentile('booking.lag.percentile', [`mode:${matchMode}`, 'side:sell', 'phi:0.99']),
+    retryBackoffBuyCount: await value('booking.retry.backoff', [`mode:${matchMode}`, 'side:buy']),
+    retryBackoffSellCount: await value('booking.retry.backoff', [`mode:${matchMode}`, 'side:sell']),
     pendingBookings: await value('match.pending.bookings', []),
   };
 }
@@ -261,6 +265,10 @@ let acceptanceResult = null;
 let bookingStats = null;
 
 async function main() {
+  if (startupWarmupSeconds > 0) {
+    console.log(`waiting for consumer startup: ${startupWarmupSeconds}s`);
+    sleep(startupWarmupSeconds * 1000);
+  }
   metricsBefore = await snapshot();
   statusBefore = databaseStatus();
   if (statusBefore.orders !== 0 || statusBefore.deals !== 0 || statusBefore.pending_tasks !== 0 || statusBefore.booked_tasks !== 0) {
@@ -380,6 +388,7 @@ async function main() {
     durationSeconds: duration,
     rampTimeSeconds: rampTime,
     warmupSeconds,
+    startupWarmupSeconds,
     arrivalRate,
     activeSeconds,
     steadySeconds,
@@ -429,6 +438,7 @@ main().catch(async (error) => {
     durationSeconds: duration,
     rampTimeSeconds: rampTime,
     warmupSeconds,
+    startupWarmupSeconds,
     arrivalRate,
     activeSeconds,
     steadySeconds,

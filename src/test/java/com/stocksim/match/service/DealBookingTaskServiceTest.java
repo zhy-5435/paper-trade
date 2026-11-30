@@ -104,6 +104,19 @@ class DealBookingTaskServiceTest {
     }
 
     @Test
+    void isBookedReflectsTaskState() {
+        DealBookingTask booked = new DealBookingTask();
+        booked.setStatus(DealBookingTask.STATUS_BOOKED);
+        DealBookingTask failed = new DealBookingTask();
+        failed.setStatus(DealBookingTask.STATUS_FAILED);
+        when(taskMapper.selectOne(any())).thenReturn(booked, failed, null);
+
+        assertThat(service.isBooked("D1", true)).isTrue();
+        assertThat(service.isBooked("D1", false)).isFalse();
+        assertThat(service.isBooked("D2", true)).isFalse();
+    }
+
+    @Test
     void markBookedEmitsOnlyAfterTransactionCommit() {
         when(taskMapper.markBooked("D1", DealBookingTask.SIDE_BUY)).thenReturn(1);
         TransactionSynchronizationManager.initSynchronization();
@@ -171,6 +184,8 @@ class DealBookingTaskServiceTest {
                         new SQLException("Duplicate entry", "23000", 1062)))).isFalse();
         assertThat(DealBookingTaskService.isDeterministicFailure(
                 new BizException(com.stocksim.common.ErrorCode.MATCH_CONFLICT, "订单CAS冲突"))).isFalse();
+        assertThat(DealBookingTaskService.isDeterministicFailure(
+                new com.stocksim.common.BookingInvariantException("冻结不足"))).isTrue();
         assertThat(DealBookingTaskService.isDeterministicFailure(new RuntimeException(new SQLException("x", "HY000", 3819)))).isTrue();
     }
 }

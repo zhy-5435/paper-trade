@@ -12,9 +12,11 @@ import com.stocksim.account.mapper.UserAccountMapper;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.BizException;
 import com.stocksim.common.BizNoGenerator;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
 import com.stocksim.common.lock.LockProvider;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -118,32 +120,39 @@ public class AccountServiceImpl implements AccountService {
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void deduct(Long userId, BigDecimal amount, BigDecimal unfreezeAmount, String flowNo, String bizNo) {
         requirePositive(amount);
         if (unfreezeAmount == null || unfreezeAmount.signum() < 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "解冻金额非法");
         }
-        applyInternal(requireAccount(userId), 5, amount.negate(), unfreezeAmount.negate(), 2, bizNo, flowNo, "买入扣款");
+        UserAccount before = requireAccountForUpdate(userId);
+        if (userAccountMapper.deductForBooking(userId, amount, unfreezeAmount) == 0) {
+            throw accountBookingFailure(userId, "买入扣款失败：余额或冻结金额不足");
+        }
+        fundFlowMapper.insert(buildFlow(before, 5, amount.negate(), unfreezeAmount.negate(), 2, bizNo, null, flowNo, "买入扣款"));
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void credit(Long userId, BigDecimal amount, String flowNo, String bizNo) {
         requirePositive(amount);
-        applyInternal(requireAccount(userId), 6, amount, BigDecimal.ZERO, 2, bizNo, flowNo, "卖出入账");
+        UserAccount before = requireAccountForUpdate(userId);
+        if (userAccountMapper.creditForBooking(userId, amount) == 0) {
+            throw accountBookingFailure(userId, "卖出入账失败：账户状态异常");
+        }
+        fundFlowMapper.insert(buildFlow(before, 6, amount, BigDecimal.ZERO, 2, bizNo, null, flowNo, "卖出入账"));
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void fee(Long userId, BigDecimal amount, String flowNo, String bizNo) {
         requirePositive(amount);
-        UserAccount account = requireAccount(userId);
-        // FUN-01：可用资金不足前置拒绝，避免落到 DB CHECK 成为确定性失败（记账事务整体回滚）
-        if (available(account).compareTo(amount) < 0) {
-            throw new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足扣收手续费");
+        UserAccount before = requireAccountForUpdate(userId);
+        if (userAccountMapper.feeForBooking(userId, amount) == 0) {
+            throw accountBookingFailure(userId, "手续费扣收失败：可用资金不足");
         }
-        applyInternal(account, 7, amount.negate(), BigDecimal.ZERO, 2, bizNo, flowNo, "手续费");
+        fundFlowMapper.insert(buildFlow(before, 7, amount.negate(), BigDecimal.ZERO, 2, bizNo, null, flowNo, "手续费"));
     }
 
     private FlowResponse applyMoney(Long userId, MoneyRequest request, boolean deposit) {
@@ -245,6 +254,23 @@ public class AccountServiceImpl implements AccountService {
             throw new BizException(ErrorCode.PARAM_ERROR, "账户不存在");
         }
         return account;
+    }
+
+    private UserAccount requireAccountForUpdate(Long userId) {
+        UserAccount account = userAccountMapper.selectByUserIdForUpdate(userId);
+        if (account == null) {
+            throw new BookingInvariantException("记账失败：账户不存在或已删除, userId=" + userId);
+        }
+        return account;
+    }
+
+    private BookingInvariantException accountBookingFailure(Long userId, String reason) {
+        UserAccount current = findByUserId(userId);
+        if (current == null) {
+            return new BookingInvariantException(reason + "，账户不存在或已删除, userId=" + userId);
+        }
+        return new BookingInvariantException(reason + "，balance=" + current.getBalance()
+                + ", frozenAmount=" + current.getFrozenAmount() + ", userId=" + userId);
     }
 
     private UserAccount findByUserId(Long userId) {

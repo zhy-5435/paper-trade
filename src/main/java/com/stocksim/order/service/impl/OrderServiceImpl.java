@@ -7,6 +7,7 @@ import com.stocksim.account.service.AccountService;
 import com.stocksim.common.Amounts;
 import com.stocksim.common.BizException;
 import com.stocksim.common.BizNoGenerator;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
 import com.stocksim.common.TradeCalendar;
@@ -268,6 +269,34 @@ public class OrderServiceImpl implements OrderService {
             orderStatusLogMapper.insert(statusLog);
         }
         return ok;
+    }
+
+    @Override
+    public TradeOrder bookTransit(TradeOrder current, long qty, BigDecimal amount, BigDecimal fee,
+                                  BigDecimal unfreeze, boolean buy) {
+        int updated = buy
+                ? tradeOrderMapper.bookBuy(current.getOrderNo(), current.getUserId(), qty, amount, fee, unfreeze)
+                : tradeOrderMapper.bookSell(current.getOrderNo(), current.getUserId(), qty, amount, fee);
+        TradeOrder after = tradeOrderMapper.selectByOrderNoAndUserIdForUpdate(current.getOrderNo(), current.getUserId());
+        if (updated == 0 || after == null) {
+            throw orderBookingFailure(current, "订单记账失败：终态、超撮或冻结不足");
+        }
+        if (current.getStatus() != after.getStatus()) {
+            OrderStateMachine.assertTransit(current.getStatus(), after.getStatus());
+        }
+        OrderStatusLog statusLog = new OrderStatusLog();
+        statusLog.setOrderNo(current.getOrderNo());
+        statusLog.setFromStatus(current.getStatus());
+        statusLog.setToStatus(after.getStatus());
+        statusLog.setChangeType(1);
+        orderStatusLogMapper.insert(statusLog);
+        return after;
+    }
+
+    private BookingInvariantException orderBookingFailure(TradeOrder current, String reason) {
+        return new BookingInvariantException(reason + "，orderNo=" + current.getOrderNo()
+                + ", userId=" + current.getUserId() + ", matchedQty=" + current.getMatchedQty()
+                + ", entrustQty=" + current.getEntrustQty() + ", status=" + current.getStatus());
     }
 
     private OrderResponse doCreateOrder(Long userId, CreateOrderRequest request, QuoteResponse quote,

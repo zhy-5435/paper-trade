@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -21,6 +22,29 @@ public interface TradeOrderMapper extends BaseMapper<TradeOrder> {
     @Update("UPDATE trade_order SET update_time = NOW(3) "
             + "WHERE order_no = #{orderNo} AND status IN (1, 2)")
     int touchOpenOrder(@Param("orderNo") String orderNo);
+
+    @Select("SELECT * FROM trade_order WHERE order_no = #{orderNo} AND user_id = #{userId} "
+            + "AND deleted = 0 FOR UPDATE")
+    TradeOrder selectByOrderNoAndUserIdForUpdate(@Param("orderNo") String orderNo, @Param("userId") Long userId);
+
+    @Update("UPDATE trade_order SET status = CASE WHEN matched_qty + #{qty} = entrust_qty THEN 3 ELSE 2 END, "
+            + "matched_qty = matched_qty + #{qty}, matched_amount = matched_amount + #{amount}, "
+            + "fee_amount = fee_amount + #{fee}, frozen_amount = frozen_amount - #{unfreeze}, version = version + 1, "
+            + "update_time = NOW(3) "
+            + "WHERE order_no = #{orderNo} AND user_id = #{userId} AND deleted = 0 AND status IN (1, 2) "
+            + "AND matched_qty + #{qty} <= entrust_qty AND frozen_amount >= #{unfreeze}")
+    int bookBuy(@Param("orderNo") String orderNo, @Param("userId") Long userId, @Param("qty") long qty,
+                @Param("amount") BigDecimal amount, @Param("fee") BigDecimal fee,
+                @Param("unfreeze") BigDecimal unfreeze);
+
+    @Update("UPDATE trade_order SET status = CASE WHEN matched_qty + #{qty} = entrust_qty THEN 3 ELSE 2 END, "
+            + "matched_qty = matched_qty + #{qty}, matched_amount = matched_amount + #{amount}, "
+            + "fee_amount = fee_amount + #{fee}, frozen_qty = frozen_qty - #{qty}, version = version + 1, "
+            + "update_time = NOW(3) "
+            + "WHERE order_no = #{orderNo} AND user_id = #{userId} AND deleted = 0 AND status IN (1, 2) "
+            + "AND matched_qty + #{qty} <= entrust_qty AND frozen_qty >= #{qty}")
+    int bookSell(@Param("orderNo") String orderNo, @Param("userId") Long userId, @Param("qty") long qty,
+                 @Param("amount") BigDecimal amount, @Param("fee") BigDecimal fee);
 
     /** Q10：Sweeper 按交易日 + 主键游标扫描未完结订单 */
     @Select("SELECT * FROM trade_order "

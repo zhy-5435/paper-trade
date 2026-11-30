@@ -2,7 +2,7 @@ package com.stocksim.match.notify;
 
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.account.service.AccountService;
-import com.stocksim.common.BizException;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.match.engine.DealContext;
@@ -13,6 +13,7 @@ import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.match.service.DealBookingService;
 import com.stocksim.match.service.DealBookingTaskService;
 import com.stocksim.match.service.DealFactService;
+import com.stocksim.mq.DealBookingFailureHandler;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.OrderService;
@@ -27,17 +28,25 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.TransactionStatus;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -65,6 +74,10 @@ class SyncDealNotifyTest {
     private FundFlowMapper fundFlowMapper;
     @Mock
     private DealBookingTaskService bookingTaskService;
+    @Mock
+    private DealBookingFailureHandler failureHandler;
+    @Mock
+    private TransactionOperations transactionOperations;
 
     private SyncDealNotify notify;
 
@@ -75,9 +88,17 @@ class SyncDealNotifyTest {
                 fundFlowMapper, orderService, accountService, positionService, feeCalculator, bookingTaskService);
         DealFactService dealFactService = new DealFactService(dealRecordMapper, quoteService, bookingTaskService,
                 tradeOrderMapper);
-        notify = new SyncDealNotify(bookingService, dealFactService);
-        lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
+        notify = new SyncDealNotify(bookingService, dealFactService, failureHandler, bookingTaskService,
+                transactionOperations);
+        lenient().when(bookingTaskService.markFailedInCurrentTransaction(anyString(), anyBoolean(), anyString()))
                 .thenReturn(true);
+        doAnswer(invocation -> {
+            Consumer<TransactionStatus> action = invocation.getArgument(0);
+            action.accept(mock(TransactionStatus.class));
+            return null;
+        }).when(transactionOperations).executeWithoutResult(any());
+        lenient().when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new TradeOrder());
         lenient().when(tradeOrderMapper.touchOpenOrder(any())).thenReturn(1);
     }
 
@@ -126,7 +147,8 @@ class SyncDealNotifyTest {
     }
 
     private void orders(TradeOrder buy, TradeOrder sell) {
-        when(tradeOrderMapper.selectOne(any())).thenReturn(buy, sell);
+        lenient().when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("B1", 1L)).thenReturn(buy);
+        lenient().when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("S1", 2L)).thenReturn(sell);
     }
 
     @Test
@@ -153,10 +175,8 @@ class SyncDealNotifyTest {
                 eq(new BigDecimal("990.00")), eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")),
                 eq("D1B1"), eq("D1"));
 
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
-        assertThat(update.getValue().getMatchedQty()).isEqualTo(100);
-        assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("0.00");
+        verify(orderService).bookTransit(buy, 100L, new BigDecimal("990.00"), new BigDecimal("5.00"),
+                new BigDecimal("1015.00"), true);
         verify(quoteService).accumulateDeal(STOCK, 100, new BigDecimal("990.00"));
     }
 
@@ -191,10 +211,8 @@ class SyncDealNotifyTest {
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
                 eq("D1B5"), eq("D1"));
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.PARTIAL_FILLED), update.capture(), eq(1), isNull());
-        assertThat(update.getValue().getMatchedQty()).isEqualTo(100);
-        assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("1002.50");
+        verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("0.25"),
+                new BigDecimal("1002.50"), true);
     }
 
     @Test
@@ -206,9 +224,8 @@ class SyncDealNotifyTest {
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
                 eq("D1B5"), eq("D1"));
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(eq(buy), eq(OrderStateMachine.FILLED), update.capture(), eq(1), isNull());
-        assertThat(update.getValue().getFrozenAmount()).isEqualByComparingTo("0.00");
+        verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("5.00"),
+                new BigDecimal("1002.50"), true);
     }
 
     @Test
@@ -250,29 +267,103 @@ class SyncDealNotifyTest {
     }
 
     @Test
-    void casTransitFailureThrowsMatchConflict() {
+    void orderInvariantFailureAlertsAndCommitsManualTaskWithoutRetry() {
         orders(buyOrder(100, 0, "1015.00"), sellOrder(100, 0, 100));
-        when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any())).thenReturn(false);
-        assertThatThrownBy(() -> notify.onDeal(ctx("9.90", 100)))
-                .isInstanceOfSatisfying(BizException.class,
-                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MATCH_CONFLICT));
+        when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
+                .thenThrow(new BookingInvariantException("订单超撮"));
+        when(failureHandler.handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class)))
+                .thenReturn(true);
+
+        notify.onDeal(ctx("9.90", 100));
+
+        verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class));
+        verify(bookingTaskService).markFailedInCurrentTransaction(eq("D1"), eq(false), anyString());
+        verify(failureHandler, never()).handle(any(), anyBoolean(), any());
+        verify(accountService, never()).credit(anyLong(), any(), any(), any());
     }
 
     @Test
-    void closedOrderThrowsMatchConflict() {
+    void closedOrderAlertsAndCommitsManualTaskWithoutRetry() {
         TradeOrder filled = buyOrder(100, 100, "0.00");
         filled.setStatus(OrderStateMachine.FILLED);
         orders(filled, sellOrder(100, 0, 100));
-        assertThatThrownBy(() -> notify.onDeal(ctx("9.90", 100)))
-                .isInstanceOfSatisfying(BizException.class,
-                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MATCH_CONFLICT));
+        when(failureHandler.handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class)))
+                .thenReturn(true);
+
+        notify.onDeal(ctx("9.90", 100));
+
+        verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class));
+        verify(positionService, never()).reduceOnSell(anyLong(), any(), anyLong(), any(), any(), any());
     }
 
     @Test
-    void insufficientRemainQtyThrowsMatchConflict() {
+    void insufficientRemainQtyAlertsAndCommitsManualTaskWithoutRetry() {
         orders(buyOrder(100, 0, "1015.00"), sellOrder(100, 0, 100));
-        assertThatThrownBy(() -> notify.onDeal(ctx("9.90", 200)))
-                .isInstanceOfSatisfying(BizException.class,
-                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MATCH_CONFLICT));
+        when(failureHandler.handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class)))
+                .thenReturn(true);
+
+        notify.onDeal(ctx("9.90", 200));
+
+        verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class));
+        verify(accountService, never()).deduct(anyLong(), any(), any(), any(), any());
+    }
+
+    @Test
+    void bookedSideDuplicateContinuesCounterpartWithoutManualFailure() {
+        TradeOrder filled = buyOrder(100, 100, "0.00");
+        filled.setStatus(OrderStateMachine.FILLED);
+        orders(filled, sellOrder(100, 0, 100));
+        when(bookingTaskService.isBooked("D1", true)).thenReturn(true);
+
+        notify.onDeal(ctx("9.90", 100));
+
+        verify(failureHandler, never()).handleInCurrentTransaction(any(), anyBoolean(), any());
+        verify(bookingTaskService, never()).markFailedInCurrentTransaction(anyString(), anyBoolean(), anyString());
+        verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"));
+    }
+
+    @Test
+    void bookedCounterpartRemainsBookedWhenOtherSideFails() {
+        orders(buyOrder(100, 0, "1015.00"), sellOrder(100, 0, 100));
+        when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new TradeOrder())
+                .thenThrow(new BookingInvariantException("卖方冻结不足"));
+        when(failureHandler.handleInCurrentTransaction(eq("D1"), eq(false), any(BookingInvariantException.class)))
+                .thenReturn(true);
+        when(bookingTaskService.isBooked("D1", false)).thenReturn(false);
+        when(bookingTaskService.isBooked("D1", true)).thenReturn(true);
+
+        notify.onDeal(ctx("9.90", 100));
+
+        verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(false), any(BookingInvariantException.class));
+        verify(bookingTaskService, never()).markFailedInCurrentTransaction(eq("D1"), eq(true), anyString());
+        verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
+                eq("D1B5"), eq("D1"));
+    }
+
+    @Test
+    void counterpartManualTaskUpdateFailureStillPropagatesAndRollsBack() {
+        orders(buyOrder(100, 0, "1015.00"), sellOrder(100, 0, 100));
+        when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
+                .thenThrow(new BookingInvariantException("订单超撮"));
+        when(failureHandler.handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class)))
+                .thenReturn(true);
+        when(bookingTaskService.markFailedInCurrentTransaction(eq("D1"), eq(false), anyString())).thenReturn(false);
+
+        assertThatThrownBy(() -> notify.onDeal(ctx("9.90", 100)))
+                .isInstanceOf(BookingInvariantException.class);
+    }
+
+    @Test
+    void manualTaskUpdateFailureStillPropagatesAndRollsBack() {
+        orders(buyOrder(100, 0, "1015.00"), sellOrder(100, 0, 100));
+        when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
+                .thenThrow(new BookingInvariantException("订单超撮"));
+        when(failureHandler.handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class)))
+                .thenReturn(false);
+
+        assertThatThrownBy(() -> notify.onDeal(ctx("9.90", 100)))
+                .isInstanceOfSatisfying(BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
     }
 }

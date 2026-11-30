@@ -2,6 +2,7 @@ package com.stocksim.match.engine;
 
 import com.stocksim.common.BizNoGenerator;
 import com.stocksim.common.BizException;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.match.book.BookOrder;
 import com.stocksim.match.notify.DealNotify;
@@ -30,6 +31,10 @@ final class DealExecutor {
                 dealSeq.commit(seq);
                 return true;
             } catch (BizException e) {
+                if (e instanceof BookingInvariantException) {
+                    log.error("成交记账不变量破坏(不可重试), dealNo={}", dealNo, e);
+                    return false;
+                }
                 if (e.getErrorCode() == ErrorCode.SYSTEM_BUSY || e.getErrorCode() == ErrorCode.MATCH_CONFLICT) {
                     log.warn("成交记账CAS冲突重试, dealNo={}, attempt={}, code={}", dealNo, attempt, e.getErrorCode());
                     continue;

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stocksim.common.Amounts;
 import com.stocksim.common.BizException;
+import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
 import com.stocksim.position.dto.PositionFlowResponse;
@@ -15,6 +16,7 @@ import com.stocksim.position.mapper.UserPositionMapper;
 import com.stocksim.position.service.PositionService;
 import com.stocksim.stock.dto.QuoteResponse;
 import com.stocksim.stock.service.QuoteService;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -106,14 +108,14 @@ public class PositionServiceImpl implements PositionService {
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void addOnBuy(Long userId, String stockCode, long qty, LocalDate tradeDate, BigDecimal dealAmount,
                          BigDecimal fee, BigDecimal dealPrice, String flowNo, String bizNo) {
         requirePositiveQty(qty);
         if (dealAmount == null || dealAmount.signum() < 0 || fee == null || fee.signum() < 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "成交金额或费用非法");
         }
-        UserPosition before = findByUserStock(userId, stockCode);
+        UserPosition before = userPositionMapper.selectByUserStockForUpdate(userId, stockCode);
         boolean isNew = before == null;
         if (isNew) {
             before = zeroPosition(userId, stockCode);
@@ -138,27 +140,19 @@ public class PositionServiceImpl implements PositionService {
             } catch (DuplicateKeyException e) {
                 throw new BizException(ErrorCode.SYSTEM_BUSY, "持仓并发冲突，请重试");
             }
-        } else {
-            UserPosition update = new UserPosition();
-            update.setId(before.getId());
-            update.setVersion(before.getVersion());
-            update.setTotalQty(newTotal);
-            update.setTodayBuyQty(newToday);
-            update.setTodayBuyDate(today.date());
-            update.setCostAmount(newCost);
-            update.setAvgCostPrice(newAvg);
-            casUpdate(update);
+        } else if (userPositionMapper.addOnBuyForBooking(userId, stockCode, qty, newToday, today.date(),
+                dealAmount, fee, newAvg) == 0) {
+            throw positionBookingFailure(userId, stockCode, "买入增仓失败：持仓状态异常");
         }
         positionFlowMapper.insert(buildFlow(before, 1, qty, 0L, dealPrice, newCost, flowNo, bizNo));
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void reduceOnSell(Long userId, String stockCode, long qty, BigDecimal dealPrice, String flowNo, String bizNo) {
         requirePositiveQty(qty);
-        UserPosition before = requirePosition(userId, stockCode);
+        UserPosition before = requirePositionForUpdate(userId, stockCode);
         long newTotal = before.getTotalQty() - qty;
-        long newFrozen = before.getFrozenQty() - qty;
         BigDecimal newCost;
         BigDecimal newAvg;
         if (newTotal == 0) {
@@ -170,14 +164,9 @@ public class PositionServiceImpl implements PositionService {
                     .subtract(before.getAvgCostPrice().multiply(BigDecimal.valueOf(qty))));
             newAvg = before.getAvgCostPrice();
         }
-        UserPosition update = new UserPosition();
-        update.setId(before.getId());
-        update.setVersion(before.getVersion());
-        update.setTotalQty(newTotal);
-        update.setFrozenQty(newFrozen);
-        update.setCostAmount(newCost);
-        update.setAvgCostPrice(newAvg);
-        casUpdate(update);
+        if (userPositionMapper.reduceOnSellForBooking(userId, stockCode, qty, newCost, newAvg) == 0) {
+            throw positionBookingFailure(userId, stockCode, "卖出减仓失败：总持仓或冻结数量不足");
+        }
         positionFlowMapper.insert(buildFlow(before, 2, -qty, -qty, dealPrice, newCost, flowNo, bizNo));
     }
 
@@ -281,6 +270,27 @@ public class PositionServiceImpl implements PositionService {
             throw new BizException(ErrorCode.POSITION_NOT_ENOUGH, "持仓不存在");
         }
         return position;
+    }
+
+    private UserPosition requirePositionForUpdate(Long userId, String stockCode) {
+        UserPosition position = userPositionMapper.selectByUserStockForUpdate(userId, stockCode);
+        if (position == null) {
+            throw new BookingInvariantException("记账失败：持仓不存在或已删除, userId=" + userId
+                    + ", stockCode=" + stockCode);
+        }
+        return position;
+    }
+
+    private BookingInvariantException positionBookingFailure(Long userId, String stockCode, String reason) {
+        UserPosition current = userPositionMapper.selectOne(
+                new LambdaQueryWrapper<UserPosition>().eq(UserPosition::getUserId, userId)
+                        .eq(UserPosition::getStockCode, stockCode));
+        if (current == null) {
+            return new BookingInvariantException(reason + "，持仓不存在或已删除, userId=" + userId
+                    + ", stockCode=" + stockCode);
+        }
+        return new BookingInvariantException(reason + "，totalQty=" + current.getTotalQty()
+                + ", frozenQty=" + current.getFrozenQty() + ", userId=" + userId + ", stockCode=" + stockCode);
     }
 
     private UserPosition findByUserStock(Long userId, String stockCode) {

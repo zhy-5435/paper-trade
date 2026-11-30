@@ -294,8 +294,10 @@ function status() {
     (SELECT COUNT(*) FROM deal_booking_task WHERE status=1 AND user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS pending_tasks,
     (SELECT COUNT(*) FROM deal_booking_task WHERE status=2 AND user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS booked_tasks,
     (SELECT COUNT(*) FROM deal_booking_task WHERE status=3 AND user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS failed_tasks,
-    (SELECT COUNT(*) FROM trade_order WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax} AND status=5 AND (frozen_amount<>0 OR frozen_qty<>0)) AS cancel_residual;`);
-  console.log(['orders', 'open_orders', 'terminal_orders', 'deals', 'pending_tasks', 'booked_tasks', 'failed_tasks', 'cancel_residual'].join('\t'));
+    (SELECT COUNT(*) FROM trade_order WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax} AND status=5 AND (frozen_amount<>0 OR frozen_qty<>0)) AS cancel_residual,
+    (SELECT COALESCE(SUM(attempt_count),0) FROM deal_booking_task WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS booking_attempts,
+    (SELECT COALESCE(MAX(attempt_count),0) FROM deal_booking_task WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax}) AS max_booking_attempts;`);
+  console.log(['orders', 'open_orders', 'terminal_orders', 'deals', 'pending_tasks', 'booked_tasks', 'failed_tasks', 'cancel_residual', 'booking_attempts', 'max_booking_attempts'].join('\t'));
   console.log(values);
 }
 
