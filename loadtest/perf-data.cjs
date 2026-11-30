@@ -31,7 +31,12 @@ function localPassword() {
 
 const optionFile = path.join(perfDir, 'mysql-client.cnf');
 const escapedPassword = localPassword().replaceAll('\\', '\\\\').replaceAll('"', '\\"');
-fs.writeFileSync(optionFile, `[client]\nuser=root\npassword="${escapedPassword}"\nhost=127.0.0.1\nport=3306\nprotocol=tcp\ndefault-character-set=utf8mb4\n`, { mode: 0o600 });
+const mysqlHost = process.env.MYSQL_HOST || '127.0.0.1';
+const mysqlPort = Number(process.env.MYSQL_PORT || 3306);
+if (!Number.isInteger(mysqlPort) || mysqlPort < 1 || mysqlPort > 65535) {
+  throw new Error('MYSQL_PORT must be an integer in 1..65535');
+}
+fs.writeFileSync(optionFile, `[client]\nuser=root\npassword="${escapedPassword}"\nhost=${mysqlHost}\nport=${mysqlPort}\nprotocol=tcp\ndefault-character-set=utf8mb4\n`, { mode: 0o600 });
 
 function sql(text) {
   const result = spawnSync('mysql', [`--defaults-extra-file=${optionFile}`, '--batch', '--raw', '--skip-column-names', 'stock_sim'], {

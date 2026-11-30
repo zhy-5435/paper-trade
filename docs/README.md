@@ -11,7 +11,8 @@ docs/
 ├── rounds/          轮次档案：每轮一个子目录，目录内独立编号
 │   ├── round1/      01-开发规划、02-集成验收记录（已验收）
 │   ├── round2/      01-开发规划、02-集成验收记录（已验收）、03-开发过程记录、04-代码审查问题清单
-│   └── round-perf/  性能专项：01-规划、02-集成验收、03-基线压测、04-升级压测对比
+│   ├── round-perf/  性能专项：01-规划、02-集成验收、03-基线压测、04-升级压测对比
+│   └── round-perf2/ 性能专项二轮：01-规划、02 N1、03 N2、04 N3、05 N4 集成验收、06-优化压测对比
 ├── guides/          操作指南与评估报告：目录内独立编号（当前 01）
 └── appendix/        知识扩展：目录内独立编号（当前 01），不属于实现范围
 ```
@@ -36,6 +37,7 @@ docs/
 | 第一轮 [round1/](rounds/round1/) | [01-开发规划](rounds/round1/01-开发规划.md) | [02-集成验收记录](rounds/round1/02-集成验收记录.md) | ✅ 已验收（2026-11-13） |
 | 第二轮 [round2/](rounds/round2/) | [01-开发规划](rounds/round2/01-开发规划.md) | [02-集成验收记录](rounds/round2/02-集成验收记录.md) | ✅ 已验收（2026-11-17），另见 [03-开发过程记录](rounds/round2/03-开发过程记录.md)、[04-代码审查问题清单](rounds/round2/04-代码审查问题清单.md) |
 | 性能专项 [round-perf/](rounds/round-perf/) | [01-开发规划](rounds/round-perf/01-开发规划.md) | [02-集成验收记录](rounds/round-perf/02-集成验收记录.md) | ⚠️ M0–M5 通过；[M6 压测](rounds/round-perf/04-升级压测对比报告.md)冻结线未达成，默认保持 legacy；另见 [03-基线压测报告](rounds/round-perf/03-基线压测报告.md) |
+| 性能专项二轮 [round-perf2/](rounds/round-perf2/) | [01-开发规划](rounds/round-perf2/01-开发规划.md) | [05-N4集成验收记录](rounds/round-perf2/05-N4集成验收记录.md) | ✅ N1–N4 通过；冻结受理线 ≥380 TPS、`C_loaded` 122.87 成交/s、S2 线 98.30 成交/s；striped 默认未切换，默认环境保持 Windows MySQL；另见 [02 N1](rounds/round-perf2/02-集成验收记录.md)、[03 N2](rounds/round-perf2/03-N2集成验收记录.md)、[04 N3](rounds/round-perf2/04-N3集成验收记录.md)、[06-优化压测对比报告](rounds/round-perf2/06-优化压测对比报告.md) |
 | 第三轮 round3/ | 01-开发规划（待编写） | 02-集成验收记录（待编写） | 未开始 |
 | 第四轮 round4/ | 01-开发规划（待编写） | 02-集成验收记录（待编写） | 未开始 |
 
