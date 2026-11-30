@@ -3,10 +3,12 @@ package com.stocksim.account.service;
 import com.stocksim.account.dto.AccountResponse;
 import com.stocksim.account.dto.FlowResponse;
 import com.stocksim.account.dto.MoneyRequest;
+import com.stocksim.account.entity.FundFlow;
 import com.stocksim.account.entity.UserAccount;
 import com.stocksim.common.PageResult;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 public interface AccountService {
 
@@ -34,4 +36,12 @@ public interface AccountService {
     void credit(Long userId, BigDecimal amount, String flowNo, String bizNo);
 
     void fee(Long userId, BigDecimal amount, String flowNo, String bizNo);
+
+    /** N2 合并记账：流水先收集到 sink，由调用方在多值 INSERT 中统一落库 */
+    void deduct(Long userId, BigDecimal amount, BigDecimal unfreezeAmount, String flowNo, String bizNo,
+                List<FundFlow> sink);
+
+    void credit(Long userId, BigDecimal amount, String flowNo, String bizNo, List<FundFlow> sink);
+
+    void fee(Long userId, BigDecimal amount, String flowNo, String bizNo, List<FundFlow> sink);
 }

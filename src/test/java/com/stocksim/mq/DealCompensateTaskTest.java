@@ -1,5 +1,6 @@
 package com.stocksim.mq;
 
+import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealBookingTask;
@@ -17,11 +18,13 @@ import java.math.BigDecimal;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,10 +41,13 @@ class DealCompensateTaskTest {
     private DealMessageProducer producer;
 
     private DealCompensateTask task;
+    private MatchProperties matchProperties;
 
     @BeforeEach
     void setUp() {
-        task = new DealCompensateTask(dealRecordMapper, bookingService, taskService, producer, new MqProperties());
+        matchProperties = new MatchProperties();
+        task = new DealCompensateTask(dealRecordMapper, bookingService, taskService, producer, new MqProperties(),
+                matchProperties);
     }
 
     private DealRecord record(String dealNo) {
@@ -114,5 +120,35 @@ class DealCompensateTaskTest {
         task.compensate();
         verify(taskService).backfill(200);
         verify(producer, never()).resendOrderly(any(DealContext.class), org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
+    void stripedAggregatesBothSidesIntoOneDealMessage() {
+        matchProperties.setEngine("striped");
+        when(taskService.selectPending(anyInt())).thenReturn(List.of(
+                pending("D1", DealBookingTask.SIDE_BUY), pending("D1", DealBookingTask.SIDE_SELL)));
+        when(dealRecordMapper.selectByDealNo("D1")).thenReturn(record("D1"));
+        when(bookingService.alreadyBooked(anyString(), anyBoolean())).thenReturn(false);
+
+        task.compensate();
+
+        verify(producer, times(1)).syncSendDeal(any(DealContext.class));
+        verify(producer, never()).resendOrderly(any(DealContext.class), anyBoolean());
+    }
+
+    @Test
+    void stripedHealsBookedSideAndSendsOnceForPendingSide() {
+        matchProperties.setEngine("striped");
+        when(taskService.selectPending(anyInt())).thenReturn(List.of(
+                pending("D1", DealBookingTask.SIDE_BUY), pending("D1", DealBookingTask.SIDE_SELL)));
+        when(dealRecordMapper.selectByDealNo("D1")).thenReturn(record("D1"));
+        when(bookingService.alreadyBooked("D1", true)).thenReturn(true);
+        when(bookingService.alreadyBooked("D1", false)).thenReturn(false);
+
+        task.compensate();
+
+        verify(taskService).markBooked("D1", true);
+        verify(taskService, never()).markBooked("D1", false);
+        verify(producer, times(1)).syncSendDeal(any(DealContext.class));
     }
 }

@@ -57,7 +57,7 @@ class JournalDealNotifierTest {
     }
 
     @Test
-    void resumedNotificationSendsBothSides() {
+    void resumedNotificationSendsSingleDealMessage() {
         MqProperties properties = new MqProperties();
         properties.setTestMode(true);
         MqTestHooks hooks = new MqTestHooks(properties);
@@ -69,8 +69,9 @@ class JournalDealNotifierTest {
 
         notifier.onDealCommitted(context());
 
-        verify(producer).asyncSendOrderlyByUser(context(), true);
-        verify(producer).asyncSendOrderlyByUser(context(), false);
+        verify(producer).asyncSendDeal(context());
+        verify(producer, org.mockito.Mockito.never())
+                .asyncSendOrderlyByUser(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     private DealContext context() {

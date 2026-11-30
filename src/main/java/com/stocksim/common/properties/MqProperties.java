@@ -8,8 +8,10 @@ public class MqProperties {
     private String topic = "STOCKSIM_DEAL_BOOKING";
     private String buyTag = "BUY";
     private String sellTag = "SELL";
+    private String dealTag = "DEAL";
     private String buyConsumerGroup = "stocksim-buy-consumer";
     private String sellConsumerGroup = "stocksim-sell-consumer";
+    private String dealConsumerGroup = "stocksim-deal-consumer";
     private int maxReconsumeTimes = 5;
     private long compensateIntervalMs = 60000;
     private int compensateBatchSize = 200;
@@ -39,6 +41,14 @@ public class MqProperties {
         this.sellTag = sellTag;
     }
 
+    public String getDealTag() {
+        return dealTag;
+    }
+
+    public void setDealTag(String dealTag) {
+        this.dealTag = dealTag;
+    }
+
     public String getBuyConsumerGroup() {
         return buyConsumerGroup;
     }
@@ -53,6 +63,14 @@ public class MqProperties {
 
     public void setSellConsumerGroup(String sellConsumerGroup) {
         this.sellConsumerGroup = sellConsumerGroup;
+    }
+
+    public String getDealConsumerGroup() {
+        return dealConsumerGroup;
+    }
+
+    public void setDealConsumerGroup(String dealConsumerGroup) {
+        this.dealConsumerGroup = dealConsumerGroup;
     }
 
     public int getMaxReconsumeTimes() {

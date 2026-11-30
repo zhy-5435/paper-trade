@@ -16,12 +16,16 @@ import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.OrderService;
 import com.stocksim.order.util.FeeCalculator;
 import com.stocksim.order.util.OrderStateMachine;
+import com.stocksim.position.entity.PositionFlow;
+import com.stocksim.position.mapper.PositionFlowMapper;
 import com.stocksim.position.service.PositionService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 单侧成交记账（R2规划§3.2/Q5）：订单 CAS + 账户/持仓 + 双侧流水 + 日汇总，同步/异步共用，口径只有一份。
@@ -34,6 +38,7 @@ public class DealBookingService {
     private final TradeOrderMapper tradeOrderMapper;
     private final DealOrderDailyMapper dealOrderDailyMapper;
     private final FundFlowMapper fundFlowMapper;
+    private final PositionFlowMapper positionFlowMapper;
     private final OrderService orderService;
     private final AccountService accountService;
     private final PositionService positionService;
@@ -41,12 +46,14 @@ public class DealBookingService {
     private final DealBookingTaskService bookingTaskService;
 
     public DealBookingService(TradeOrderMapper tradeOrderMapper, DealOrderDailyMapper dealOrderDailyMapper,
-                              FundFlowMapper fundFlowMapper, OrderService orderService,
-                              AccountService accountService, PositionService positionService,
-                              FeeCalculator feeCalculator, DealBookingTaskService bookingTaskService) {
+                              FundFlowMapper fundFlowMapper, PositionFlowMapper positionFlowMapper,
+                              OrderService orderService, AccountService accountService,
+                              PositionService positionService, FeeCalculator feeCalculator,
+                              DealBookingTaskService bookingTaskService) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.dealOrderDailyMapper = dealOrderDailyMapper;
         this.fundFlowMapper = fundFlowMapper;
+        this.positionFlowMapper = positionFlowMapper;
         this.orderService = orderService;
         this.accountService = accountService;
         this.positionService = positionService;
@@ -87,6 +94,19 @@ public class DealBookingService {
      * 与下单冻结的整单预估佣金一致，避免分笔各收 5 元击穿冻结。
      */
     public void bookBuy(DealContext ctx, TradeOrder buy) {
+        List<FundFlow> fundFlows = new ArrayList<>(2);
+        List<PositionFlow> positionFlows = new ArrayList<>(1);
+        bookBuy(ctx, buy, fundFlows, positionFlows);
+        insertFlows(fundFlows, positionFlows);
+        bookingTaskService.markBooked(ctx.dealNo(), true);
+    }
+
+    /**
+     * 买方记账主体（不落流水、不置任务）：流水收集到入参，由调用方以多值 INSERT 落库，
+     * 便于合并事务在保存点内一次性提交并区分失败侧。
+     */
+    public void bookBuy(DealContext ctx, TradeOrder buy, List<FundFlow> fundFlows,
+                        List<PositionFlow> positionFlows) {
         long qty = ctx.dealQty();
         long remainBefore = buy.getEntrustQty() - buy.getMatchedQty();
         if (remainBefore < qty) {
@@ -99,16 +119,15 @@ public class DealBookingService {
                 : feeCalculator.proportionalCommission(cumAmount));
         BigDecimal unfreeze = buyUnfreeze(buy, qty);
         accountService.deduct(ctx.buyerUserId(), amount, unfreeze,
-                BizNoGenerator.buyDealFund(ctx.dealNo()), ctx.dealNo());
+                BizNoGenerator.buyDealFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
         if (commission.signum() > 0) {
             accountService.fee(ctx.buyerUserId(), commission,
-                    BizNoGenerator.buyFeeFund(ctx.dealNo()), ctx.dealNo());
+                    BizNoGenerator.buyFeeFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
         }
         positionService.addOnBuy(ctx.buyerUserId(), ctx.stockCode(), qty, buy.getTradeDate(), amount, commission,
-                ctx.dealPrice(), BizNoGenerator.buyPosition(ctx.dealNo()), ctx.dealNo());
+                ctx.dealPrice(), BizNoGenerator.buyPosition(ctx.dealNo()), ctx.dealNo(), positionFlows);
         transitOrder(buy, qty, amount, commission, unfreeze, true);
         accumulateDaily(buy, qty, amount, commission);
-        bookingTaskService.markBooked(ctx.dealNo(), true);
     }
 
     /**
@@ -116,6 +135,16 @@ public class DealBookingService {
      * 费用同样按整单口径：末笔以 sellFee(累计金额) 结算最低佣金与印花税差额，零股封顶仍对整单生效。
      */
     public void bookSell(DealContext ctx, TradeOrder sell) {
+        List<FundFlow> fundFlows = new ArrayList<>(2);
+        List<PositionFlow> positionFlows = new ArrayList<>(1);
+        bookSell(ctx, sell, fundFlows, positionFlows);
+        insertFlows(fundFlows, positionFlows);
+        bookingTaskService.markBooked(ctx.dealNo(), false);
+    }
+
+    /** 卖方记账主体（不落流水、不置任务）：口径同 bookSell(ctx, sell) */
+    public void bookSell(DealContext ctx, TradeOrder sell, List<FundFlow> fundFlows,
+                         List<PositionFlow> positionFlows) {
         long qty = ctx.dealQty();
         long remainBefore = sell.getEntrustQty() - sell.getMatchedQty();
         if (remainBefore < qty) {
@@ -127,16 +156,25 @@ public class DealBookingService {
                 ? feeCalculator.sellFee(cumAmount)
                 : feeCalculator.proportionalCommission(cumAmount).add(feeCalculator.stampTax(cumAmount)));
         positionService.reduceOnSell(ctx.sellerUserId(), ctx.stockCode(), qty, ctx.dealPrice(),
-                BizNoGenerator.sellPosition(ctx.dealNo()), ctx.dealNo());
+                BizNoGenerator.sellPosition(ctx.dealNo()), ctx.dealNo(), positionFlows);
         accountService.credit(ctx.sellerUserId(), amount,
-                BizNoGenerator.sellDealFund(ctx.dealNo()), ctx.dealNo());
+                BizNoGenerator.sellDealFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
         if (sellFee.signum() > 0) {
             accountService.fee(ctx.sellerUserId(), sellFee,
-                    BizNoGenerator.sellFeeFund(ctx.dealNo()), ctx.dealNo());
+                    BizNoGenerator.sellFeeFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
         }
         transitOrder(sell, qty, amount, sellFee, BigDecimal.ZERO, false);
         accumulateDaily(sell, qty, amount, sellFee);
-        bookingTaskService.markBooked(ctx.dealNo(), false);
+    }
+
+    /** 多值 INSERT 落资金/持仓流水（调用方事务内） */
+    public void insertFlows(List<FundFlow> fundFlows, List<PositionFlow> positionFlows) {
+        if (!fundFlows.isEmpty()) {
+            fundFlowMapper.insertBatch(fundFlows);
+        }
+        if (!positionFlows.isEmpty()) {
+            positionFlowMapper.insertBatch(positionFlows);
+        }
     }
 
     public TradeOrder requireOpenOrder(String orderNo, Long userId) {

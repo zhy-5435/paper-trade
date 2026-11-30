@@ -1,6 +1,7 @@
 package com.stocksim.account.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stocksim.account.dto.AccountResponse;
 import com.stocksim.account.dto.FlowResponse;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
@@ -122,6 +124,15 @@ public class AccountServiceImpl implements AccountService {
     @Override
     @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void deduct(Long userId, BigDecimal amount, BigDecimal unfreezeAmount, String flowNo, String bizNo) {
+        List<FundFlow> flows = new ArrayList<>(1);
+        deduct(userId, amount, unfreezeAmount, flowNo, bizNo, flows);
+        flush(flows);
+    }
+
+    @Override
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
+    public void deduct(Long userId, BigDecimal amount, BigDecimal unfreezeAmount, String flowNo, String bizNo,
+                       List<FundFlow> sink) {
         requirePositive(amount);
         if (unfreezeAmount == null || unfreezeAmount.signum() < 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "解冻金额非法");
@@ -130,29 +141,51 @@ public class AccountServiceImpl implements AccountService {
         if (userAccountMapper.deductForBooking(userId, amount, unfreezeAmount) == 0) {
             throw accountBookingFailure(userId, "买入扣款失败：余额或冻结金额不足");
         }
-        fundFlowMapper.insert(buildFlow(before, 5, amount.negate(), unfreezeAmount.negate(), 2, bizNo, null, flowNo, "买入扣款"));
+        sink.add(buildFlow(before, 5, amount.negate(), unfreezeAmount.negate(), 2, bizNo, null, flowNo, "买入扣款"));
     }
 
     @Override
     @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void credit(Long userId, BigDecimal amount, String flowNo, String bizNo) {
+        List<FundFlow> flows = new ArrayList<>(1);
+        credit(userId, amount, flowNo, bizNo, flows);
+        flush(flows);
+    }
+
+    @Override
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
+    public void credit(Long userId, BigDecimal amount, String flowNo, String bizNo, List<FundFlow> sink) {
         requirePositive(amount);
         UserAccount before = requireAccountForUpdate(userId);
         if (userAccountMapper.creditForBooking(userId, amount) == 0) {
             throw accountBookingFailure(userId, "卖出入账失败：账户状态异常");
         }
-        fundFlowMapper.insert(buildFlow(before, 6, amount, BigDecimal.ZERO, 2, bizNo, null, flowNo, "卖出入账"));
+        sink.add(buildFlow(before, 6, amount, BigDecimal.ZERO, 2, bizNo, null, flowNo, "卖出入账"));
     }
 
     @Override
     @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void fee(Long userId, BigDecimal amount, String flowNo, String bizNo) {
+        List<FundFlow> flows = new ArrayList<>(1);
+        fee(userId, amount, flowNo, bizNo, flows);
+        flush(flows);
+    }
+
+    @Override
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
+    public void fee(Long userId, BigDecimal amount, String flowNo, String bizNo, List<FundFlow> sink) {
         requirePositive(amount);
         UserAccount before = requireAccountForUpdate(userId);
         if (userAccountMapper.feeForBooking(userId, amount) == 0) {
             throw accountBookingFailure(userId, "手续费扣收失败：可用资金不足");
         }
-        fundFlowMapper.insert(buildFlow(before, 7, amount.negate(), BigDecimal.ZERO, 2, bizNo, null, flowNo, "手续费"));
+        sink.add(buildFlow(before, 7, amount.negate(), BigDecimal.ZERO, 2, bizNo, null, flowNo, "手续费"));
+    }
+
+    private void flush(List<FundFlow> flows) {
+        if (!flows.isEmpty()) {
+            fundFlowMapper.insertBatch(flows);
+        }
     }
 
     private FlowResponse applyMoney(Long userId, MoneyRequest request, boolean deposit) {
@@ -231,6 +264,7 @@ public class AccountServiceImpl implements AccountService {
     private FundFlow buildFlow(UserAccount account, int flowType, BigDecimal changeBalance, BigDecimal changeFrozen,
                                int bizType, String bizNo, String requestId, String flowNo, String remark) {
         FundFlow flow = new FundFlow();
+        flow.setId(IdWorker.getId());
         flow.setFlowNo(flowNo);
         flow.setUserId(account.getUserId());
         flow.setAccountId(account.getId());

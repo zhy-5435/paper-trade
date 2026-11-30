@@ -1,5 +1,6 @@
 package com.stocksim.mq;
 
+import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealBookingTask;
@@ -13,7 +14,10 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * 成交记账补偿任务（R2规划 Q7 / FUN-02）：以 deal_booking_task 为驱动，扫所有待记账任务（不设时间窗），
@@ -32,15 +36,17 @@ public class DealCompensateTask {
     private final DealBookingTaskService taskService;
     private final DealMessageProducer producer;
     private final MqProperties mqProperties;
+    private final MatchProperties matchProperties;
 
     public DealCompensateTask(DealRecordMapper dealRecordMapper, DealBookingService bookingService,
                               DealBookingTaskService taskService, DealMessageProducer producer,
-                              MqProperties mqProperties) {
+                              MqProperties mqProperties, MatchProperties matchProperties) {
         this.dealRecordMapper = dealRecordMapper;
         this.bookingService = bookingService;
         this.taskService = taskService;
         this.producer = producer;
         this.mqProperties = mqProperties;
+        this.matchProperties = matchProperties;
     }
 
     @Scheduled(fixedDelayString = "${stocksim.mq.compensate-interval-ms:5000}")
@@ -48,8 +54,54 @@ public class DealCompensateTask {
         int limit = mqProperties.getCompensateBatchSize();
         int backfilled = taskService.backfill(limit);
         List<DealBookingTask> pending = taskService.selectPending(limit);
+        int resent = "striped".equals(matchProperties.getEngine())
+                ? compensateMerged(pending)
+                : compensateSides(pending);
+        long healed = pending.stream().filter(t -> bookingService.alreadyBooked(t.getDealNo(),
+                t.getSide() == DealBookingTask.SIDE_BUY)).count();
+        if (resent > 0 || healed > 0 || backfilled > 0) {
+            log.warn("补偿完成: 补发 {} 条, 扫描待记账 {} 条, 回填任务 {} 笔",
+                    resent, pending.size(), backfilled);
+        }
+    }
+
+    /**
+     * N2 striped：按 deal_no 聚合待记账任务，同一成交只补发一条统一消息，双侧在一个消费事务内记账；
+     * 本侧流水已存在的任务直接置已记账自愈，不再补发。
+     */
+    private int compensateMerged(List<DealBookingTask> pending) {
+        Map<String, List<DealBookingTask>> byDeal = pending.stream()
+                .collect(Collectors.groupingBy(DealBookingTask::getDealNo, LinkedHashMap::new, Collectors.toList()));
         int resent = 0;
-        int healed = 0;
+        for (Map.Entry<String, List<DealBookingTask>> entry : byDeal.entrySet()) {
+            String dealNo = entry.getKey();
+            try {
+                DealRecord record = dealRecordMapper.selectByDealNo(dealNo);
+                if (record == null) {
+                    continue;
+                }
+                boolean anyPending = false;
+                for (DealBookingTask task : entry.getValue()) {
+                    boolean buy = task.getSide() == DealBookingTask.SIDE_BUY;
+                    if (bookingService.alreadyBooked(dealNo, buy)) {
+                        taskService.markBooked(dealNo, buy);
+                    } else {
+                        anyPending = true;
+                    }
+                }
+                if (anyPending) {
+                    producer.syncSendDeal(DealContext.from(record));
+                    resent++;
+                }
+            } catch (Exception e) {
+                log.warn("补偿补发失败, dealNo={}", dealNo, e);
+            }
+        }
+        return resent;
+    }
+
+    private int compensateSides(List<DealBookingTask> pending) {
+        int resent = 0;
         for (DealBookingTask task : pending) {
             try {
                 DealRecord record = dealRecordMapper.selectByDealNo(task.getDealNo());
@@ -60,7 +112,6 @@ public class DealCompensateTask {
                 if (bookingService.alreadyBooked(record.getDealNo(), buy)) {
                     // 任务状态滞后于账务（如升级前已记账/回填窗口）：以流水为准自愈
                     taskService.markBooked(record.getDealNo(), buy);
-                    healed++;
                     continue;
                 }
                 producer.resendOrderly(DealContext.from(record), buy);
@@ -70,9 +121,6 @@ public class DealCompensateTask {
                 log.warn("补偿补发失败, dealNo={}, side={}", task.getDealNo(), task.getSide(), e);
             }
         }
-        if (resent > 0 || healed > 0 || backfilled > 0) {
-            log.warn("补偿完成: 补发 {} 条, 自愈 {} 条, 回填任务 {} 笔, 扫描待记账 {} 条",
-                    resent, healed, backfilled, pending.size());
-        }
+        return resent;
     }
 }

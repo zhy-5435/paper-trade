@@ -89,6 +89,50 @@ public class DealMessageProducer {
         }
     }
 
+    /** N2：striped 统一成交消息，一笔成交只发一条，按 dealNo 串行，双侧在同一消费事务内记账 */
+    public void asyncSendDeal(DealContext ctx) {
+        String destination = mqProperties.getTopic() + ":" + mqProperties.getDealTag();
+        Message<DealBookingMessage> message = MessageBuilder.withPayload(DealBookingMessage.from(ctx))
+                .setHeader(RocketMQHeaders.KEYS, ctx.dealNo())
+                .build();
+        long sendStarted = System.nanoTime();
+        stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_BUY, sendStarted);
+        stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_SELL, sendStarted);
+        try {
+            rocketMQTemplate.asyncSendOrderly(destination, message, ctx.dealNo(), new SendCallback() {
+                @Override
+                public void onSuccess(SendResult sendResult) {
+                    log.debug("统一成交通知发送成功, dealNo={}", ctx.dealNo());
+                }
+
+                @Override
+                public void onException(Throwable e) {
+                    log.warn("统一成交通知发送失败(F2)，记账任务补偿兜底, dealNo={}", ctx.dealNo(), e);
+                }
+            });
+        } finally {
+            stats.recordBookingSendFinished(ctx.dealNo(), DealBookingTask.SIDE_BUY, sendStarted);
+            stats.recordBookingSendFinished(ctx.dealNo(), DealBookingTask.SIDE_SELL, sendStarted);
+        }
+    }
+
+    /** N2：striped 补偿/人工重试统一成交消息（普通顺序消息，dealNo 分片） */
+    public void syncSendDeal(DealContext ctx) {
+        String destination = mqProperties.getTopic() + ":" + mqProperties.getDealTag();
+        Message<DealBookingMessage> message = MessageBuilder.withPayload(DealBookingMessage.from(ctx))
+                .setHeader(RocketMQHeaders.KEYS, ctx.dealNo())
+                .build();
+        long sendStarted = System.nanoTime();
+        stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_BUY, sendStarted);
+        stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_SELL, sendStarted);
+        try {
+            rocketMQTemplate.syncSendOrderly(destination, message, ctx.dealNo());
+        } finally {
+            stats.recordBookingSendFinished(ctx.dealNo(), DealBookingTask.SIDE_BUY, sendStarted);
+            stats.recordBookingSendFinished(ctx.dealNo(), DealBookingTask.SIDE_SELL, sendStarted);
+        }
+    }
+
     /** 补偿补发（Q7）：striped 按用户串行，legacy 按订单串行；消费幂等兜底 */
     public void resendOrderly(DealContext ctx, boolean buy) {
         String tag = buy ? mqProperties.getBuyTag() : mqProperties.getSellTag();

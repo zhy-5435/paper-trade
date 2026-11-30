@@ -77,6 +77,26 @@ class DealMessageProducerTest {
     }
 
     @Test
+    void asyncDealUsesDealTagAndDealNoHashKeyForBothSides() {
+        producer.asyncSendDeal(context());
+
+        verify(rocketMQTemplate).asyncSendOrderly(eq("STOCKSIM_DEAL_BOOKING:DEAL"),
+                any(Message.class), eq("D1"), any(SendCallback.class));
+        verify(stats).recordBookingSendStarted(eq("D1"), eq(1), org.mockito.ArgumentMatchers.anyLong());
+        verify(stats).recordBookingSendStarted(eq("D1"), eq(2), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void syncDealUsesDealTagAndDealNoHashKey() {
+        producer.syncSendDeal(context());
+
+        verify(rocketMQTemplate).syncSendOrderly(eq("STOCKSIM_DEAL_BOOKING:DEAL"),
+                any(Message.class), eq("D1"));
+        verify(stats).recordBookingSendFinished(eq("D1"), eq(1), org.mockito.ArgumentMatchers.anyLong());
+        verify(stats).recordBookingSendFinished(eq("D1"), eq(2), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
     void messageCarriesDealKeyAndBookingPayload() {
         producer.asyncSendOrderlyByUser(context(), true);
 

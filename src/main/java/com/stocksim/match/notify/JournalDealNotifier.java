@@ -53,16 +53,15 @@ public class JournalDealNotifier {
             log.warn("未装配 MQ 生产者，成交记账任务等待补偿, dealNo={}", ctx.dealNo());
             return;
         }
-        send(ctx, true);
-        send(ctx, false);
+        sendDeal(ctx);
     }
 
-    private void send(DealContext ctx, boolean buy) {
+    /** N2：striped 一笔成交只发一条统一消息，双侧在同一消费事务内记账 */
+    private void sendDeal(DealContext ctx) {
         try {
-            producer.asyncSendOrderlyByUser(ctx, buy);
+            producer.asyncSendDeal(ctx);
         } catch (Exception e) {
-            log.warn("成交通知提交异常(F2)，记账任务补偿兜底, dealNo={}, side={}",
-                    ctx.dealNo(), buy ? "BUY" : "SELL", e);
+            log.warn("统一成交通知提交异常(F2)，记账任务补偿兜底, dealNo={}", ctx.dealNo(), e);
         }
     }
 }

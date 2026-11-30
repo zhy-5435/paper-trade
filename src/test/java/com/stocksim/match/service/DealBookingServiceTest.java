@@ -14,6 +14,7 @@ import com.stocksim.order.service.OrderService;
 import com.stocksim.order.util.FeeCalculator;
 import com.stocksim.order.util.OrderStateMachine;
 import com.stocksim.position.service.PositionService;
+import com.stocksim.position.mapper.PositionFlowMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -28,6 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -51,6 +53,8 @@ class DealBookingServiceTest {
     @Mock
     private FundFlowMapper fundFlowMapper;
     @Mock
+    private PositionFlowMapper positionFlowMapper;
+    @Mock
     private OrderService orderService;
     @Mock
     private AccountService accountService;
@@ -63,7 +67,7 @@ class DealBookingServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper, fundFlowMapper,
+        service = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper, fundFlowMapper, positionFlowMapper,
                 orderService, accountService, positionService, new FeeCalculator(new TradeProperties()),
                 bookingTaskService);
         lenient().when(fundFlowMapper.selectCount(any())).thenReturn(0L);
@@ -161,11 +165,11 @@ class DealBookingServiceTest {
         service.consumeBuy(ctx("9.90", 100));
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
-                eq("D1B5"), eq("D1"));
-        verify(accountService).fee(eq(1L), eq(new BigDecimal("5.00")), eq("D1B7"), eq("D1"));
+                eq("D1B5"), eq("D1"), anyList());
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("5.00")), eq("D1B7"), eq("D1"), anyList());
         verify(positionService).addOnBuy(eq(1L), eq(STOCK), eq(100L), eq(TRADE_DATE),
                 eq(new BigDecimal("990.00")), eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")),
-                eq("D1B1"), eq("D1"));
+                eq("D1B1"), eq("D1"), anyList());
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("990.00"), new BigDecimal("5.00"),
                 new BigDecimal("1015.00"), true);
         verify(bookingTaskService).markBooked("D1", true);
@@ -179,9 +183,9 @@ class DealBookingServiceTest {
         service.consumeSell(ctx("9.90", 100));
 
         verify(positionService).reduceOnSell(eq(2L), eq(STOCK), eq(100L), eq(new BigDecimal("9.90")),
-                eq("D1S2"), eq("D1"));
-        verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"));
-        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.50")), eq("D1S7"), eq("D1"));
+                eq("D1S2"), eq("D1"), anyList());
+        verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"), anyList());
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.50")), eq("D1S7"), eq("D1"), anyList());
         verify(orderService).bookTransit(sell, 100L, new BigDecimal("990.00"), new BigDecimal("5.50"),
                 BigDecimal.ZERO, false);
         verify(bookingTaskService).markBooked("D1", false);
@@ -193,11 +197,11 @@ class DealBookingServiceTest {
         TradeOrder buy = buyOrder(200, 0, "2005.00");
         service.bookBuy(ctx("9.80", 100), buy);
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
-                eq("D1B5"), eq("D1"));
+                eq("D1B5"), eq("D1"), anyList());
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("0.25"),
                 new BigDecimal("1002.50"), true);
         // FUN-01：非末笔只按累计金额费率计收，不触发最低佣金
-        verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"));
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"), anyList());
     }
 
     @Test
@@ -209,8 +213,8 @@ class DealBookingServiceTest {
         TradeOrder second = buyOrderAfterFirstFill("1002.50", "1000.00", "0.25");
         service.bookBuy(ctx("D2", "10.00", 100), second);
 
-        verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"));
-        verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"));
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"), anyList());
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"), anyList());
         verify(orderService).bookTransit(second, 100L, new BigDecimal("1000.00"), new BigDecimal("4.75"),
                 new BigDecimal("1002.50"), true);
     }
@@ -226,8 +230,8 @@ class DealBookingServiceTest {
         second.setStatus(OrderStateMachine.PARTIAL_FILLED);
         service.bookSell(ctx("S2", "9.90", 100), second);
 
-        verify(accountService).fee(eq(2L), eq(new BigDecimal("0.75")), eq("S1S7"), eq("S1"));
-        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.24")), eq("S2S7"), eq("S2"));
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("0.75")), eq("S1S7"), eq("S1"), anyList());
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.24")), eq("S2S7"), eq("S2"), anyList());
     }
 
     @Test
@@ -236,8 +240,8 @@ class DealBookingServiceTest {
         TradeOrder buy = buyOrderAfterFirstFill("1002.50", "980.00", "0.25");
         service.bookBuy(ctx("D2", "9.80", 100), buy);
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
-                eq("D2B5"), eq("D2"));
-        verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"));
+                eq("D2B5"), eq("D2"), anyList());
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"), anyList());
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("4.75"),
                 new BigDecimal("1002.50"), true);
     }
@@ -247,8 +251,8 @@ class DealBookingServiceTest {
         // §6.2 卖 1 股 @5.00：佣金 5 + 印花税 0.00 按成交金额封顶 5.00，入账 0.00
         TradeOrder sell = sellOrder(1, 0, 1);
         service.bookSell(ctx("5.00", 1), sell);
-        verify(accountService).credit(eq(2L), eq(new BigDecimal("5.00")), eq("D1S6"), eq("D1"));
-        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.00")), eq("D1S7"), eq("D1"));
+        verify(accountService).credit(eq(2L), eq(new BigDecimal("5.00")), eq("D1S6"), eq("D1"), anyList());
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.00")), eq("D1S7"), eq("D1"), anyList());
     }
 
     @Test

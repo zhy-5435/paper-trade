@@ -92,10 +92,19 @@ public class DealBookingTaskService {
     }
 
     public boolean isBooked(String dealNo, boolean buy) {
-        DealBookingTask task = taskMapper.selectOne(new LambdaQueryWrapper<DealBookingTask>()
+        DealBookingTask task = find(dealNo, buy);
+        return task != null && task.getStatus() == DealBookingTask.STATUS_BOOKED;
+    }
+
+    public boolean isFailed(String dealNo, boolean buy) {
+        DealBookingTask task = find(dealNo, buy);
+        return task != null && task.getStatus() == DealBookingTask.STATUS_FAILED;
+    }
+
+    public DealBookingTask find(String dealNo, boolean buy) {
+        return taskMapper.selectOne(new LambdaQueryWrapper<DealBookingTask>()
                 .eq(DealBookingTask::getDealNo, dealNo)
                 .eq(DealBookingTask::getSide, side(buy)));
-        return task != null && task.getStatus() == DealBookingTask.STATUS_BOOKED;
     }
 
     /** 可重试失败：累计尝试次数与原因，状态保持 1 由 MQ 继续重试/补偿兜底 */

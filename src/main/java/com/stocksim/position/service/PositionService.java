@@ -3,6 +3,7 @@ package com.stocksim.position.service;
 import com.stocksim.common.PageResult;
 import com.stocksim.position.dto.PositionFlowResponse;
 import com.stocksim.position.dto.PositionResponse;
+import com.stocksim.position.entity.PositionFlow;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -37,4 +38,11 @@ public interface PositionService {
 
     /** 卖出成交减仓：同步解冻、按均价结转成本、清仓归零（S2） */
     void reduceOnSell(Long userId, String stockCode, long qty, BigDecimal dealPrice, String flowNo, String bizNo);
+
+    /** N2 合并记账：持仓流水先收集到 sink，由调用方在多值 INSERT 中统一落库 */
+    void addOnBuy(Long userId, String stockCode, long qty, LocalDate tradeDate, BigDecimal dealAmount,
+                  BigDecimal fee, BigDecimal dealPrice, String flowNo, String bizNo, List<PositionFlow> sink);
+
+    void reduceOnSell(Long userId, String stockCode, long qty, BigDecimal dealPrice, String flowNo, String bizNo,
+                      List<PositionFlow> sink);
 }

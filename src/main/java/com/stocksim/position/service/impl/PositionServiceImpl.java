@@ -1,6 +1,7 @@
 package com.stocksim.position.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stocksim.common.Amounts;
 import com.stocksim.common.BizException;
@@ -24,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -111,6 +113,16 @@ public class PositionServiceImpl implements PositionService {
     @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void addOnBuy(Long userId, String stockCode, long qty, LocalDate tradeDate, BigDecimal dealAmount,
                          BigDecimal fee, BigDecimal dealPrice, String flowNo, String bizNo) {
+        List<PositionFlow> flows = new ArrayList<>(1);
+        addOnBuy(userId, stockCode, qty, tradeDate, dealAmount, fee, dealPrice, flowNo, bizNo, flows);
+        flush(flows);
+    }
+
+    @Override
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
+    public void addOnBuy(Long userId, String stockCode, long qty, LocalDate tradeDate, BigDecimal dealAmount,
+                         BigDecimal fee, BigDecimal dealPrice, String flowNo, String bizNo,
+                         List<PositionFlow> sink) {
         requirePositiveQty(qty);
         if (dealAmount == null || dealAmount.signum() < 0 || fee == null || fee.signum() < 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "成交金额或费用非法");
@@ -144,12 +156,21 @@ public class PositionServiceImpl implements PositionService {
                 dealAmount, fee, newAvg) == 0) {
             throw positionBookingFailure(userId, stockCode, "买入增仓失败：持仓状态异常");
         }
-        positionFlowMapper.insert(buildFlow(before, 1, qty, 0L, dealPrice, newCost, flowNo, bizNo));
+        sink.add(buildFlow(before, 1, qty, 0L, dealPrice, newCost, flowNo, bizNo));
     }
 
     @Override
     @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
     public void reduceOnSell(Long userId, String stockCode, long qty, BigDecimal dealPrice, String flowNo, String bizNo) {
+        List<PositionFlow> flows = new ArrayList<>(1);
+        reduceOnSell(userId, stockCode, qty, dealPrice, flowNo, bizNo, flows);
+        flush(flows);
+    }
+
+    @Override
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
+    public void reduceOnSell(Long userId, String stockCode, long qty, BigDecimal dealPrice, String flowNo, String bizNo,
+                             List<PositionFlow> sink) {
         requirePositiveQty(qty);
         UserPosition before = requirePositionForUpdate(userId, stockCode);
         long newTotal = before.getTotalQty() - qty;
@@ -167,7 +188,13 @@ public class PositionServiceImpl implements PositionService {
         if (userPositionMapper.reduceOnSellForBooking(userId, stockCode, qty, newCost, newAvg) == 0) {
             throw positionBookingFailure(userId, stockCode, "卖出减仓失败：总持仓或冻结数量不足");
         }
-        positionFlowMapper.insert(buildFlow(before, 2, -qty, -qty, dealPrice, newCost, flowNo, bizNo));
+        sink.add(buildFlow(before, 2, -qty, -qty, dealPrice, newCost, flowNo, bizNo));
+    }
+
+    private void flush(List<PositionFlow> flows) {
+        if (!flows.isEmpty()) {
+            positionFlowMapper.insertBatch(flows);
+        }
     }
 
     private List<PositionResponse> computePositions(Long userId) {
@@ -247,6 +274,7 @@ public class PositionServiceImpl implements PositionService {
     private PositionFlow buildFlow(UserPosition before, int changeType, long changeQty, long changeFrozen,
                                    BigDecimal dealPrice, BigDecimal costAfter, String flowNo, String bizNo) {
         PositionFlow flow = new PositionFlow();
+        flow.setId(IdWorker.getId());
         flow.setFlowNo(flowNo);
         flow.setUserId(before.getUserId());
         flow.setStockCode(before.getStockCode());

@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import java.util.Set;
 import java.util.Map;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,7 +41,8 @@ public class MatchStats {
     private final MeterRegistry registry;
     private final String mode;
     private final ConcurrentHashMap<String, CommitStamp> pendingBookings = new ConcurrentHashMap<>();
-    private final ThreadLocal<BookingAttempt> currentAttempt = new ThreadLocal<>();
+    private final ThreadLocal<Map<Integer, BookingAttempt>> currentAttempts =
+            ThreadLocal.withInitial(HashMap::new);
     private final AtomicInteger lastJournalBatchSize = new AtomicInteger();
 
     public MatchStats(MeterRegistry registry, MatchProperties properties) {
@@ -201,14 +203,17 @@ public class MatchStats {
                 sideStamp.queueNanos.set(Math.max(0, now - sentAt));
             }
         }
-        currentAttempt.set(new BookingAttempt(stamp, sideStamp, side, now));
+        // N2 合并消费同线程记双侧：按侧保存尝试，提交/回滚后按侧归集阶段耗时
+        currentAttempts.get().put(side, new BookingAttempt(stamp, sideStamp, side, now));
     }
 
     public void finishBookingAttempt() {
-        BookingAttempt attempt = currentAttempt.get();
-        currentAttempt.remove();
-        if (attempt != null && !attempt.accounted) {
-            attempt.sideStamp.processingNanos.addAndGet(Math.max(0, System.nanoTime() - attempt.startedAt));
+        Map<Integer, BookingAttempt> attempts = currentAttempts.get();
+        currentAttempts.remove();
+        for (BookingAttempt attempt : attempts.values()) {
+            if (!attempt.accounted) {
+                attempt.sideStamp.processingNanos.addAndGet(Math.max(0, System.nanoTime() - attempt.startedAt));
+            }
         }
     }
 
@@ -237,7 +242,7 @@ public class MatchStats {
     }
 
     private void recordAttemptStages(String dealNo, int side, long now, long totalLag) {
-        BookingAttempt attempt = currentAttempt.get();
+        BookingAttempt attempt = currentAttempts.get().get(side);
         if (attempt == null || !dealNo.equals(attempt.stamp.dealNo) || attempt.side != side) {
             return;
         }

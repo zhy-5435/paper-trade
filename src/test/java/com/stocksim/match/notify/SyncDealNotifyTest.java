@@ -20,6 +20,7 @@ import com.stocksim.order.service.OrderService;
 import com.stocksim.order.util.FeeCalculator;
 import com.stocksim.order.util.OrderStateMachine;
 import com.stocksim.position.service.PositionService;
+import com.stocksim.position.mapper.PositionFlowMapper;
 import com.stocksim.stock.service.QuoteService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -73,6 +75,8 @@ class SyncDealNotifyTest {
     @Mock
     private FundFlowMapper fundFlowMapper;
     @Mock
+    private PositionFlowMapper positionFlowMapper;
+    @Mock
     private DealBookingTaskService bookingTaskService;
     @Mock
     private DealBookingFailureHandler failureHandler;
@@ -85,7 +89,8 @@ class SyncDealNotifyTest {
     void setUp() {
         FeeCalculator feeCalculator = new FeeCalculator(new TradeProperties());
         DealBookingService bookingService = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper,
-                fundFlowMapper, orderService, accountService, positionService, feeCalculator, bookingTaskService);
+                fundFlowMapper, positionFlowMapper, orderService, accountService, positionService, feeCalculator,
+                bookingTaskService);
         DealFactService dealFactService = new DealFactService(dealRecordMapper, quoteService, bookingTaskService,
                 tradeOrderMapper);
         notify = new SyncDealNotify(bookingService, dealFactService, failureHandler, bookingTaskService,
@@ -169,11 +174,11 @@ class SyncDealNotifyTest {
         assertThat(record.getValue().getSellerUserId()).isEqualTo(2L);
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
-                eq("D1B5"), eq("D1"));
-        verify(accountService).fee(eq(1L), eq(new BigDecimal("5.00")), eq("D1B7"), eq("D1"));
+                eq("D1B5"), eq("D1"), anyList());
+        verify(accountService).fee(eq(1L), eq(new BigDecimal("5.00")), eq("D1B7"), eq("D1"), anyList());
         verify(positionService).addOnBuy(eq(1L), eq(STOCK), eq(100L), eq(TRADE_DATE),
                 eq(new BigDecimal("990.00")), eq(new BigDecimal("5.00")), eq(new BigDecimal("9.90")),
-                eq("D1B1"), eq("D1"));
+                eq("D1B1"), eq("D1"), anyList());
 
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("990.00"), new BigDecimal("5.00"),
                 new BigDecimal("1015.00"), true);
@@ -187,9 +192,9 @@ class SyncDealNotifyTest {
         notify.onDeal(ctx("9.90", 100));
 
         verify(positionService).reduceOnSell(eq(2L), eq(STOCK), eq(100L), eq(new BigDecimal("9.90")),
-                eq("D1S2"), eq("D1"));
-        verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"));
-        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.50")), eq("D1S7"), eq("D1"));
+                eq("D1S2"), eq("D1"), anyList());
+        verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"), anyList());
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.50")), eq("D1S7"), eq("D1"), anyList());
     }
 
     @Test
@@ -198,8 +203,8 @@ class SyncDealNotifyTest {
         orders(buyOrder(1, 0, "5.00"), sellOrder(1, 0, 1));
         notify.onDeal(ctx("5.00", 1));
 
-        verify(accountService).credit(eq(2L), eq(new BigDecimal("5.00")), eq("D1S6"), eq("D1"));
-        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.00")), eq("D1S7"), eq("D1"));
+        verify(accountService).credit(eq(2L), eq(new BigDecimal("5.00")), eq("D1S6"), eq("D1"), anyList());
+        verify(accountService).fee(eq(2L), eq(new BigDecimal("5.00")), eq("D1S7"), eq("D1"), anyList());
     }
 
     @Test
@@ -210,7 +215,7 @@ class SyncDealNotifyTest {
         notify.onDeal(ctx("9.80", 100));
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
-                eq("D1B5"), eq("D1"));
+                eq("D1B5"), eq("D1"), anyList());
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("0.25"),
                 new BigDecimal("1002.50"), true);
     }
@@ -223,7 +228,7 @@ class SyncDealNotifyTest {
         notify.onDeal(ctx("9.80", 100));
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
-                eq("D1B5"), eq("D1"));
+                eq("D1B5"), eq("D1"), anyList());
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("5.00"),
                 new BigDecimal("1002.50"), true);
     }
@@ -279,7 +284,7 @@ class SyncDealNotifyTest {
         verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class));
         verify(bookingTaskService).markFailedInCurrentTransaction(eq("D1"), eq(false), anyString());
         verify(failureHandler, never()).handle(any(), anyBoolean(), any());
-        verify(accountService, never()).credit(anyLong(), any(), any(), any());
+        verify(accountService, never()).credit(anyLong(), any(), any(), any(), anyList());
     }
 
     @Test
@@ -293,7 +298,7 @@ class SyncDealNotifyTest {
         notify.onDeal(ctx("9.90", 100));
 
         verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class));
-        verify(positionService, never()).reduceOnSell(anyLong(), any(), anyLong(), any(), any(), any());
+        verify(positionService, never()).reduceOnSell(anyLong(), any(), anyLong(), any(), any(), any(), anyList());
     }
 
     @Test
@@ -305,7 +310,7 @@ class SyncDealNotifyTest {
         notify.onDeal(ctx("9.90", 200));
 
         verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(true), any(BookingInvariantException.class));
-        verify(accountService, never()).deduct(anyLong(), any(), any(), any(), any());
+        verify(accountService, never()).deduct(anyLong(), any(), any(), any(), any(), anyList());
     }
 
     @Test
@@ -319,7 +324,7 @@ class SyncDealNotifyTest {
 
         verify(failureHandler, never()).handleInCurrentTransaction(any(), anyBoolean(), any());
         verify(bookingTaskService, never()).markFailedInCurrentTransaction(anyString(), anyBoolean(), anyString());
-        verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"));
+        verify(accountService).credit(eq(2L), eq(new BigDecimal("990.00")), eq("D1S6"), eq("D1"), anyList());
     }
 
     @Test
@@ -338,7 +343,7 @@ class SyncDealNotifyTest {
         verify(failureHandler).handleInCurrentTransaction(eq("D1"), eq(false), any(BookingInvariantException.class));
         verify(bookingTaskService, never()).markFailedInCurrentTransaction(eq("D1"), eq(true), anyString());
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
-                eq("D1B5"), eq("D1"));
+                eq("D1B5"), eq("D1"), anyList());
     }
 
     @Test

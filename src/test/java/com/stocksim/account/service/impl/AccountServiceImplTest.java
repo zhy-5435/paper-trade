@@ -24,6 +24,7 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 
@@ -268,9 +269,10 @@ class AccountServiceImplTest {
         verify(userAccountMapper).deductForBooking(2L, new BigDecimal("980.00"), new BigDecimal("1002.50"));
         verify(userAccountMapper, never()).updateById(any(UserAccount.class));
 
-        ArgumentCaptor<FundFlow> flowCaptor = ArgumentCaptor.forClass(FundFlow.class);
-        verify(fundFlowMapper).insert(flowCaptor.capture());
-        FundFlow flow = flowCaptor.getValue();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<FundFlow>> flowCaptor = ArgumentCaptor.forClass(List.class);
+        verify(fundFlowMapper).insertBatch(flowCaptor.capture());
+        FundFlow flow = flowCaptor.getValue().get(0);
         assertThat(flow.getFlowType()).isEqualTo(5);
         assertThat(flow.getChangeBalance()).isEqualByComparingTo("-980.00");
         assertThat(flow.getChangeFrozen()).isEqualByComparingTo("-1002.50");
@@ -290,10 +292,11 @@ class AccountServiceImplTest {
 
         verify(userAccountMapper).creditForBooking(2L, new BigDecimal("984.50"));
         verify(userAccountMapper, never()).updateById(any(UserAccount.class));
-        ArgumentCaptor<FundFlow> flowCaptor = ArgumentCaptor.forClass(FundFlow.class);
-        verify(fundFlowMapper).insert(flowCaptor.capture());
-        assertThat(flowCaptor.getValue().getFlowType()).isEqualTo(6);
-        assertThat(flowCaptor.getValue().getBalanceAfter()).isEqualByComparingTo("984.50");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<FundFlow>> flowCaptor = ArgumentCaptor.forClass(List.class);
+        verify(fundFlowMapper).insertBatch(flowCaptor.capture());
+        assertThat(flowCaptor.getValue().get(0).getFlowType()).isEqualTo(6);
+        assertThat(flowCaptor.getValue().get(0).getBalanceAfter()).isEqualByComparingTo("984.50");
     }
 
     @Test
@@ -305,11 +308,12 @@ class AccountServiceImplTest {
 
         verify(userAccountMapper).feeForBooking(2L, new BigDecimal("5.00"));
         verify(userAccountMapper, never()).updateById(any(UserAccount.class));
-        ArgumentCaptor<FundFlow> flowCaptor = ArgumentCaptor.forClass(FundFlow.class);
-        verify(fundFlowMapper).insert(flowCaptor.capture());
-        assertThat(flowCaptor.getValue().getFlowType()).isEqualTo(7);
-        assertThat(flowCaptor.getValue().getChangeBalance()).isEqualByComparingTo("-5.00");
-        assertThat(flowCaptor.getValue().getBalanceAfter()).isEqualByComparingTo("995.00");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<FundFlow>> flowCaptor = ArgumentCaptor.forClass(List.class);
+        verify(fundFlowMapper).insertBatch(flowCaptor.capture());
+        assertThat(flowCaptor.getValue().get(0).getFlowType()).isEqualTo(7);
+        assertThat(flowCaptor.getValue().get(0).getChangeBalance()).isEqualByComparingTo("-5.00");
+        assertThat(flowCaptor.getValue().get(0).getBalanceAfter()).isEqualByComparingTo("995.00");
     }
 
     @Test
@@ -322,7 +326,7 @@ class AccountServiceImplTest {
                 .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
         verify(userAccountMapper).selectOne(any());
-        verify(fundFlowMapper, never()).insert(any(FundFlow.class));
+        verify(fundFlowMapper, never()).insertBatch(any());
     }
 
     @Test
@@ -335,7 +339,7 @@ class AccountServiceImplTest {
                 .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
         verify(userAccountMapper).selectOne(any());
-        verify(fundFlowMapper, never()).insert(any(FundFlow.class));
+        verify(fundFlowMapper, never()).insertBatch(any());
     }
 
     @Test

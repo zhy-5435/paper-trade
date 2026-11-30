@@ -3,6 +3,7 @@ package com.stocksim.mq;
 import com.stocksim.common.BizException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.Result;
+import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
@@ -34,10 +35,13 @@ public class AdminDealBookingController {
 
     private final DealBookingTaskService taskService;
     private final DealMessageProducer producer;
+    private final MatchProperties matchProperties;
 
-    public AdminDealBookingController(DealBookingTaskService taskService, DealMessageProducer producer) {
+    public AdminDealBookingController(DealBookingTaskService taskService, DealMessageProducer producer,
+                                      MatchProperties matchProperties) {
         this.taskService = taskService;
         this.producer = producer;
+        this.matchProperties = matchProperties;
     }
 
     @Operation(summary = "查询记账任务（默认待人工 status=3；1待记账 2已记账 3待人工）")
@@ -58,7 +62,12 @@ public class AdminDealBookingController {
         }
         boolean buy = side == DealBookingTask.SIDE_BUY;
         DealRecord record = taskService.resetForRetry(dealNo, buy);
-        producer.resendOrderly(DealContext.from(record), buy);
+        DealContext ctx = DealContext.from(record);
+        if ("striped".equals(matchProperties.getEngine())) {
+            producer.syncSendDeal(ctx);
+        } else {
+            producer.resendOrderly(ctx, buy);
+        }
         return Result.ok("已重新入队, dealNo=" + dealNo);
     }
 }

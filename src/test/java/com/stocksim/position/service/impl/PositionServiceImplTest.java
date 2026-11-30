@@ -86,9 +86,10 @@ class PositionServiceImplTest {
         assertThat(inserted.getCostAmount()).isEqualByComparingTo("985.00");
         assertThat(inserted.getAvgCostPrice()).isEqualByComparingTo("9.8500");
 
-        ArgumentCaptor<PositionFlow> flowCaptor = ArgumentCaptor.forClass(PositionFlow.class);
-        verify(positionFlowMapper).insert(flowCaptor.capture());
-        PositionFlow flow = flowCaptor.getValue();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PositionFlow>> flowCaptor = ArgumentCaptor.forClass(List.class);
+        verify(positionFlowMapper).insertBatch(flowCaptor.capture());
+        PositionFlow flow = flowCaptor.getValue().get(0);
         assertThat(flow.getChangeType()).isEqualTo(1);
         assertThat(flow.getChangeQty()).isEqualTo(100);
         assertThat(flow.getChangeFrozen()).isEqualTo(0);
@@ -113,10 +114,11 @@ class PositionServiceImplTest {
                 LocalDate.of(2026, 11, 17), new BigDecimal("1000.00"), new BigDecimal("5.00"),
                 new BigDecimal("9.9500"));
         verify(userPositionMapper, never()).updateById(any(UserPosition.class));
-        ArgumentCaptor<PositionFlow> flowCaptor = ArgumentCaptor.forClass(PositionFlow.class);
-        verify(positionFlowMapper).insert(flowCaptor.capture());
-        assertThat(flowCaptor.getValue().getTotalQtyAfter()).isEqualTo(200);
-        assertThat(flowCaptor.getValue().getCostAfter()).isEqualByComparingTo("1990.00");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PositionFlow>> flowCaptor = ArgumentCaptor.forClass(List.class);
+        verify(positionFlowMapper).insertBatch(flowCaptor.capture());
+        assertThat(flowCaptor.getValue().get(0).getTotalQtyAfter()).isEqualTo(200);
+        assertThat(flowCaptor.getValue().get(0).getCostAfter()).isEqualByComparingTo("1990.00");
     }
 
     @Test
@@ -131,9 +133,10 @@ class PositionServiceImplTest {
                 new BigDecimal("995.00"), new BigDecimal("9.9500"));
         verify(userPositionMapper, never()).updateById(any(UserPosition.class));
 
-        ArgumentCaptor<PositionFlow> flowCaptor = ArgumentCaptor.forClass(PositionFlow.class);
-        verify(positionFlowMapper).insert(flowCaptor.capture());
-        PositionFlow flow = flowCaptor.getValue();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PositionFlow>> flowCaptor = ArgumentCaptor.forClass(List.class);
+        verify(positionFlowMapper).insertBatch(flowCaptor.capture());
+        PositionFlow flow = flowCaptor.getValue().get(0);
         assertThat(flow.getChangeType()).isEqualTo(2);
         assertThat(flow.getChangeQty()).isEqualTo(-100);
         assertThat(flow.getChangeFrozen()).isEqualTo(-100);
@@ -152,9 +155,10 @@ class PositionServiceImplTest {
                 BigDecimal.ZERO, BigDecimal.ZERO);
         verify(userPositionMapper, never()).updateById(any(UserPosition.class));
 
-        ArgumentCaptor<PositionFlow> flowCaptor = ArgumentCaptor.forClass(PositionFlow.class);
-        verify(positionFlowMapper).insert(flowCaptor.capture());
-        assertThat(flowCaptor.getValue().getCostAfter()).isEqualByComparingTo("0.00");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PositionFlow>> flowCaptor = ArgumentCaptor.forClass(List.class);
+        verify(positionFlowMapper).insertBatch(flowCaptor.capture());
+        assertThat(flowCaptor.getValue().get(0).getCostAfter()).isEqualByComparingTo("0.00");
     }
 
     @Test
@@ -290,7 +294,7 @@ class PositionServiceImplTest {
                 .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
         verify(userPositionMapper).selectOne(any());
-        verify(positionFlowMapper, never()).insert(any(PositionFlow.class));
+        verify(positionFlowMapper, never()).insertBatch(any());
     }
 
     @Test
@@ -306,7 +310,7 @@ class PositionServiceImplTest {
                 .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
         verify(userPositionMapper).selectOne(any());
-        verify(positionFlowMapper, never()).insert(any(PositionFlow.class));
+        verify(positionFlowMapper, never()).insertBatch(any());
     }
 
     @Test
@@ -332,7 +336,7 @@ class PositionServiceImplTest {
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(5001);
-        verify(positionFlowMapper, never()).insert(any(PositionFlow.class));
+        verify(positionFlowMapper, never()).insertBatch(any());
     }
 
     @Test
