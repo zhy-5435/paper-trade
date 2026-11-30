@@ -1,37 +1,79 @@
 # paper-trade 股票模拟交易系统
 
-模拟 A 股交易规则的证券交易后端演示系统：全链路虚拟资金 + 模拟行情，无真实交易/支付对接。项目沿「单库基础业务 → 分布式架构」四轮路线演进，核心展示金融级数据一致性、撮合引擎与分布式/海量数据存储优化能力。
+模拟 A 股交易规则的证券交易后端演示系统：全链路虚拟资金 + 模拟行情，不对接真实交易与支付。项目按「单库基础业务 → 中间件接入 → 高性能撮合 → 分片高可用」演进，重点展示金融级数据一致性、内存撮合、异步记账与单机性能优化能力。
 
-> **当前进度：第二轮（Redis / RocketMQ 中间件接入）已完成并通过集成验收** —— B1–B16 全过、A 系列异步复验数值与第一轮一致、资金/持仓/订单-日汇总/成交明细四条对账 SQL 零差异、代码审查问题清单整改中、单元测试 301 绿（47 个测试类）。
-> 第三/四轮（分库分表与主从、清算对账与压测）为规划演进，**尚未实现**，详见 [06-开发路线图](docs/design/06-开发路线图.md)。
+> **当前进度（2026-11-30）**：第一轮（单库基础业务）、第二轮（Redis / RocketMQ 中间件）与两轮性能专项（round-perf、round-perf2）均已完成并归档；第三轮（分库分表与主从）、第四轮（完整清算与指标验证）尚未开始。
+> 默认撮合引擎仍为 **legacy**；striped 引擎已实现并通过正确性验收，但**未切换为默认**。受理 1000 TPS 目标未达成，冻结基线为单实例 **≥380 TPS**。详见 [06-开发路线图](docs/design/06-开发路线图.md)。
 
-## 已实现（第一、二轮）
+## 当前进度
 
-MySQL 8 权威存储 + 内存撮合 + Redis 缓存/锁/限流 + RocketMQ 异步记账。九大领域模块 + common 底座：
+| 阶段 | 内容 | 状态 |
+|------|------|------|
+| 第一轮 round1 | 单库基础业务：用户/资金/持仓/订单/内存撮合/最小日切 | 已完成，A1–A18 通过（2026-11-13） |
+| 第二轮 round2 | Redis 缓存/布隆/锁/限流、RocketMQ 异步记账、用户撤单、操作审计 | 已完成，B1–B16 通过（2026-11-17）；16 项审查问题已全部整改 |
+| 性能专项 round-perf | striped 单写者撮合、DealJournal 组提交、fail-stop 恢复、kill -9 矩阵 | M0–M5 通过；M6 压测冻结线未达成，默认不切换 striped |
+| 性能专项二轮 round-perf2 | 记账去 CAS、双侧合并事务、条带本地锁、权威行情缓存、受理前置查删除、MySQL 容器对比 | N1–N4 通过；冻结 380 TPS / 122.87 成交/s / 98.30 成交/s 三条线 |
+| 第三轮 round3 | ShardingSphere 分库分表、读写分离、一主一从 | 未开始 |
+| 第四轮 round4 | 日终批量清算、三方对账、JMeter 指标验证 | 未开始 |
+
+## 已实现能力
+
+MySQL 8 权威存储 + JVM 内存撮合 + Redis 缓存/锁/限流 + RocketMQ 异步记账，另附 Vue 3 前端。九大业务模块 + common 底座：
 
 | 模块 | 能力 |
 |------|------|
-| auth / user | 注册自动开户、JWT 登录（secret 启动 fail-fast 校验）、管理端角色拦截、用户资料维护 |
-| account | 入金/出金（requestId 幂等）、冻结/解冻、资金流水、余额与总资产查询、账户分布式锁 |
-| position | 持仓与实时市值、内部增减仓/冻结解冻、T+1 可卖校验、持仓流水 |
-| order | 下单校验链（涨跌停/整手/停牌/资金/持仓/T+1）、下单冻结、requestId 幂等、订单状态机、用户主动撤单（在途记账互斥）、order_status_log 全场景落日志 |
-| match | 内存盘口撮合（afterCommit 触发、resting 挂单价成交、部分成交比例解冻、停牌停撮、自成交防护）、成交流水、deal_seq 全局单调、重启盘口重建、撮合/撤单股票分布式锁 |
-| mq | RocketMQ 事务消息异步记账（本地事务 + 回查）、买卖分 tag 顺序消费、B5/S6 幂等前置、记账任务状态闭环（确定性失败/死信转人工补记）、死信告警、补偿任务（扫全量未记账 + 历史回填） |
-| settlement | 最小日切三步（过期撤单解冻 → 行情日切 → today_buy 按归属日清零）、settlement_batch 批次驱动（trade_date 唯一 + settle_step 断点续做，重复触发幂等）、T+1 日期归属与在线记账解耦、清算选主锁防并发、乐观锁 CAS 重试 |
-| stock | 股票管理、行情查询与刷新（随机游走）、停牌/复牌/退市、行情短 TTL 缓存 + 股票长 TTL 缓存 + 布隆过滤器（Redis 故障读降级） |
-| common | 统一返回与错误码、雪花 ID、交易日历、金额精度、traceId 链路、全局异常处理、操作审计（sys_operation_log）、接口限流（Redisson RRateLimiter） |
+| auth / user | 注册自动开户、JWT 登录（secret 缺失/默认值/不足 32 字节启动 fail-fast）、管理端角色拦截、用户资料维护 |
+| account | 入金/出金（requestId 幂等）、冻结/解冻、资金流水、余额与总资产查询、账户级并发控制 |
+| position | 持仓与实时市值、内部增减仓/冻结解冻、T+1 可卖校验（按归属交易日隔离）、持仓流水 |
+| order | 下单校验链（涨跌停/整手/零股/停牌/资金/持仓/T+1）、冻结与流水同事务、requestId 幂等（`uk_request_id` 唯一键兜底，热路径无前置 SELECT）、订单状态机、用户主动撤单、order_status_log 全场景落日志 |
+| match | 内存盘口撮合（价格优先/时间优先、对手价成交、部分成交比例解冻、停牌停撮、自成交防护）、成交流水、deal_seq 全局单调、重启盘口重建；**legacy**（股票粒度锁 + 同步撮合）与 **striped**（条带单写者 + 命令队列 + DealJournal 组提交 + fail-stop/resume）双实现 |
+| mq | legacy：事务消息 + 买卖分 tag 顺序消费；striped：Journal 提交后每笔一条统一 DEAL 消息（hashKey=dealNo），单消费者在同一事务内记双侧；幂等前置、确定性失败识别、死信告警、任务表补偿（扫全量未记账 + 历史回填） |
+| settlement | 最小日切三步（过期撤单解冻 → 行情日切 → today_buy 按归属日清零）、settlement_batch 批次驱动（trade_date 唯一 + settle_step 断点续做）、清算选主锁、运行时对账（资金/持仓/订单口径，差异写 reconcile_diff 并告警） |
+| stock | 股票管理、行情查询与随机游走刷新、停牌/复牌/退市、Redis 短 TTL 行情缓存 + 股票长 TTL 缓存 + 布隆过滤器（故障读降级与自动重建）、进程内权威行情缓存（失效推送，miss 回源 DB） |
+| common | 统一返回与错误码、雪花 ID、交易日历、金额精度、traceId 链路、全局异常、操作审计、接口限流、可观测指标与 SLO、告警外发、本地条带锁/Redisson 锁可切换 |
+| web | Vue 3 + TypeScript + Vite + Element Plus 前端：登录、交易、资产、订单与管理端页面 |
 
-**一致性要点**：requestId 幂等去重、乐观锁 CAS + 新事务重试、资金/持仓冻结解冻勾稽、佣金整单口径（分笔按累计金额费率、末笔补足最低 5 元，冻结预估即上界）、流水不可变审计、事务消息回查只查 deal_record 权威事实、记账幂等前置 + 补偿重放、撤单在途记账检查（Σdeal_qty vs matched_qty）、日切批次幂等（trade_date 唯一 + settle_step 断点续做，重复触发零副作用）、T+1 买入按归属交易日冻结（today_buy_date，日切只清 <= 收盘日，迟到旧交易日记账不复活冻结、次日成交不被误清）、四条对账 SQL（资金/持仓/订单-日汇总/成交权威明细）零差异。分层红线：match → order/account/position/stock，order 不反向依赖 match；分片键已预埋。缓存仅加速，任何不一致以 MySQL + 对账兜底。
+### 一致性与可靠性要点
+
+- **幂等**：下单 `request_id` 与 `uk_request_id`、记账 `deal_no + user_id + 方向`、流水 `uk_flow_no`、日切 `trade_date` 批次、对账 `batch_no`，重复请求/重放不产生二次扣款或重复汇总。
+- **资金安全**：冻结与流水同事务；佣金按整单口径（分笔按累计金额费率、末笔补足最低 5 元，冻结预估即上界）；成交/冻结/撤单流水号确定性派生；CHECK 约束兜底。
+- **记账语义**：记账热路径（N1 起，legacy/striped 共享）与受理冻结（N3 起）采用条件 UPDATE，影响 0 行即视为不变量破坏（冻结不足/订单终态/超撮），直接告警并转人工，**不当作并发冲突重试**；超撮守卫进 SQL。
+- **双侧记账**：striped 一笔成交只发一条统一消息，买卖两侧在同一本地事务内完成，账户按 user_id、持仓按 (user_id, stock_code) 升序更新，规避交叉死锁；任务行同事务置完成，补偿兜底必达。
+- **日切**：`trade_date` 唯一 + `settle_step` 断点续做，重复触发零副作用；T+1 按归属交易日冻结，日切只清 `today_buy_date <= 收盘日`，迟到旧交易日记账不复活冻结。
+- **对账兜底**：运行期三方对账 + 验收期五项对账（资金 / 持仓 / 订单日汇总 / 成交权威明细 / 超撮），差异落 `reconcile_diff` 并告警。
+- **分层红线**：match → order/account/position/stock，order 不反向依赖 match；分片键（user_id / deal_time）已预埋；缓存仅加速，任何不一致以 MySQL + 对账兜底。
+
+### 单实例边界（集群前必须切换）
+
+- `stocksim.lock.provider=local` 为**有界本地条带锁**，只保证单实例互斥；多实例必须切 `redisson`。
+- 进程内权威行情缓存为单实例语义；多实例需引入跨进程失效（第三轮登记项）。
+- 撮合按股票单活、清算按选主单活；striped 条带队列与盘口线程私有，不跨进程共享。
+
+## 性能基线（2026-11-30 冻结）
+
+测试形态：应用、JMeter、MySQL 同机（Windows 原生 MySQL 8.0.41），`local,loadtest` profile，striped 引擎，200 压测用户 / 8 只股票。
+
+| 场景 | 口径 | 实测 | 冻结线 |
+|------|------|------|--------|
+| S1 受理 | 64 线程 / 60 秒 / 1100 到达率 | **399.63 TPS**，服务端 accept p99 37.62 ms | ≥380 TPS |
+| S3 容量 | 200 并发 / 60 秒 / 1100 到达率 | **`C_loaded` 122.87 成交/s**（15,520 任务 / 63.156 s） | 122.87 成交/s |
+| S2 持续成交 | 20 驱动对 / 60 秒 / 98.30 目标 | **101.89 成交/s**，booking p99 **2,553 ms** | 98.30 成交/s，p99 < 5 s |
+
+对比里程碑：M6 基线 272.56 TPS / 84.83 成交/s / booking p99 18,111 ms；round-perf2 N1–N4 将受理提升 46.6%、容量提升 45%、S2 延迟压到 2.55 s。
+
+**MySQL 容器化对比（同版本、同参数、同数据，仅存储/网络路径不同）**：容器（WSL2 + ext4 命名卷，宿主 3307）S1 283.44 TPS、`C_loaded` 70.51 成交/s、S2 booking p99 33,102 ms，单次提交 fsync 3.65 ms（Windows 1.34 ms）。同机混部形态下 **Windows 原生 MySQL 全胜，默认环境保持不变**；容器作为已验证的可选环境保留，不作为默认线依据。
+
+**未达标与后续输入**：受理 1000 TPS 未达成，128 线程探针仅 +4.4% 而服务端 p99 升至 134 ms，单机混部为主要瓶颈；striped 默认切换顺延；第三轮以单实例 380 TPS / 122.87 成交/s 为扩容起点，通过分片/消费者扩容提升容量。
 
 ## 快速开始
 
-环境：JDK 21 · Maven 3.8+ · MySQL 8.0 · Redis 5.0+（本地 6379）· Docker（跑 RocketMQ 4.9.x）。**Redis 与 RocketMQ 均为启动必需**（默认 `stocksim.deal.notify=mq`，锁/缓存/限流依赖 Redisson）。
+环境：JDK 21 · Maven 3.8+ · MySQL 8.0 · Redis 5.0+（本地 6379）· Docker（跑 RocketMQ 4.9.x）。**Redis 与 RocketMQ 均为启动必需**（默认 `stocksim.deal.notify=mq`）。前端另需 Node.js 18+。
 
-1. **初始化数据库**（核心 13 表 + 扩展表 + 演示种子，均可重复执行）：
+1. **初始化数据库**（核心 13 表 + 扩展 5 表 + 演示种子，均可重复执行）：
    ```sql
    CREATE DATABASE IF NOT EXISTS stock_sim DEFAULT CHARSET utf8mb4;
    ```
-   依次执行 `sql/schema.sql`、`sql/schema_ext.sql`、`sql/seed.sql`。**schema_ext 为必需**：第二轮每笔成交/撤单写 order_status_log、审计写 sys_operation_log、成交记账状态写 deal_booking_task，缺表则第一笔成交/撤单即失败。
+   依次执行 `sql/schema.sql`、`sql/schema_ext.sql`、`sql/seed.sql`。**schema_ext 为必需**：order_status_log、sys_operation_log、deal_booking_task 已接业务，缺表则第一笔成交/撤单即失败。
 
 2. **启动中间件**（先于应用）：
    ```bash
@@ -52,62 +94,118 @@ MySQL 8 权威存储 + 内存撮合 + Redis 缓存/锁/限流 + RocketMQ 异步�
      ```
    - 或设置环境变量 `MYSQL_PASSWORD`、`JWT_SECRET`（`application.yml` 以占位符读取）。
 
-   **`JWT_SECRET` 必须配置**：未配置、为空、仍为公开默认值或不足 32 字节时应用拒绝启动（fail-fast）。
+   **`JWT_SECRET` 必须配置**：未配置、为空、仍为公开默认值或不足 32 字节时应用拒绝启动。
 
-4. **启动**：
+4. **启动后端**：
    ```bash
    mvn spring-boot:run
    ```
-   - 应用：`http://localhost:8080`
+   - 应用：`http://localhost:8080`（接口统一前缀 `/api`）
    - 接口文档（Knife4j）：`http://localhost:8080/doc.html`
    - 健康检查：`http://localhost:8080/actuator/health`
 
-5. **演示账号**（种子）：`admin/admin123`（管理员）、`user01/123456`、`user02/123456`。user02 持初始持仓（600000×1000 + 000007×100）作撮合对手盘。
+5. **启动前端（可选）**：
+   ```bash
+   cd web
+   npm install
+   npm run dev
+   ```
+   访问 `http://127.0.0.1:5173`，Vite 已将 `/api` 代理到 `http://localhost:8080`。
 
-> 验收/冒烟时建议冻结行情刷新以保证确定性：`mvn spring-boot:run -Dspring-boot.run.arguments=--stocksim.quote.refresh-interval-ms=3600000`。
-> 异步记账为默认模式；如需第一轮同步基线对比，可加 `--stocksim.deal.notify=sync`。
+6. **演示账号**（种子）：`admin/admin123`（管理员）、`user01/123456`、`user02/123456`。user02 持初始持仓（600000×1000 + 000007×100）作撮合对手盘。
+
+> 验收/冒烟建议冻结行情刷新以保证确定性：`mvn spring-boot:run -Dspring-boot.run.arguments=--stocksim.quote.refresh-interval-ms=3600000`。
+> 异步记账为默认模式；如需同步基线对比，可加 `--stocksim.deal.notify=sync`。
+> 体验 striped 引擎：`--stocksim.match.engine=striped`（默认 legacy；条带数 `stocksim.match.stripes=4`）。
 
 ## 质量与验收
 
-- **单元测试**：`mvn test` → 301 tests / 47 个测试类，0 failures / 0 errors / 1 skipped（跳过项为走真实 broker 的 MQ 集成测试，`-Dstocksim.mq.it=true` 时启用）。
-- **集成验收**：第二轮 §7.3 B1–B16 全过；A 系列核心用例异步复验数值与第一轮一致；§7.4 四条对账 SQL 零差异；order_status_log 与订单终态抽查零不一致。
-- **关键场景**：异步买卖记账与重放幂等、消费者重启补齐、事务消息 UNKNOWN 回查、在途记账窗口撤单互斥、行情缓存命中/停 Redis 降级/刷新失效、布隆拒绝不存在代码、下单与行情限流、操作审计、并发日切选主、重启盘口重建与 deal_seq 不回退、T+1 次日卖出闭环、零股卖出费用封顶。
-- **验收归档**：[第一轮集成验收记录](docs/rounds/round1/02-集成验收记录.md) · [第二轮集成验收记录](docs/rounds/round2/02-集成验收记录.md)（含实测证据与对账快照）。
-- **已知问题**：收官后静态审查核实出 16 条问题（P0×4），见 [第二轮代码审查问题清单](docs/rounds/round2/04-代码审查问题清单.md)，修复推进中。
+- **单元测试**：`mvn test` → **443 tests / 66 个测试类，0 failures / 0 errors / 21 skipped**。跳过项为依赖真实 MySQL/RocketMQ 的集成用例，按需开启：`-Dstocksim.mq.it=true`、`-Dstocksim.n1.it=true`、`-Dstocksim.n2.it=true`、`-Dstocksim.m3.it=true`。
+- **集成验收**：第一轮 A1–A18、第二轮 B1–B16、round-perf M0–M5、round-perf2 N1–N4 全部归档；压测样本按场景硬线复验：S2 全终态且双侧任务收敛、S3 排空后 pending/failed_tasks=0、所有样本五项对账全零、超撮零行、CHECK 违反 0、撤单零残留冻结。
+- **关键场景**：异步买卖记账与重放幂等、消费者重启补齐、事务消息 UNKNOWN 回查、在途记账窗口撤单互斥、行情缓存命中/停 Redis 降级/刷新失效、布隆拒绝不存在代码、下单与行情限流、操作审计、并发日切选主、重启盘口重建与 deal_seq 不回退、T+1 次日卖出闭环、零股卖出费用封顶、striped kill -9 故障矩阵、统一消息双侧同事务与补偿必达。
+- **验收归档**：[第一轮](docs/rounds/round1/02-集成验收记录.md) · [第二轮](docs/rounds/round2/02-集成验收记录.md) · [round-perf](docs/rounds/round-perf/02-集成验收记录.md) · [round-perf2 N4](docs/rounds/round-perf2/05-N4集成验收记录.md)。
+- **已知边界**：受理 1000 TPS 未达成；striped 未切默认；`local` 锁与进程内行情缓存仅单实例有效；运行时对账按 user_id 游标分批，单轮非全量快照。
+
+## 性能压测
+
+脚本位于 `loadtest/`，依赖 Node.js 18+、`mysql` 客户端与 JMeter 5.6.3（默认读 `target/tools/apache-jmeter-5.6.3`，可用 `JMETER_HOME` 覆盖）。
+
+```powershell
+# 1) 造压测数据：200 用户 / 8 只股票（含 3 只临时股票）
+node loadtest/perf-data.cjs setup
+node loadtest/perf-data.cjs tokens
+
+# 2) 以压测 profile 启动应用：关闭限流、冻结行情刷新、开启 test-mode
+java -jar target/paper-trade-0.0.1-SNAPSHOT.jar --spring.profiles.active=local,loadtest
+
+# 3) 跑场景（S1 受理 / S3 容量 / S2 持续成交）
+$env:ARRIVAL_RATE=1100; $env:RUN_LABEL='S1'; $env:MATCH_MODE='striped'
+node loadtest/run-scenario.cjs S1 64 60
+$env:MEASURE_CAPACITY='1'; node loadtest/run-scenario.cjs S3 200 60
+$env:ARRIVAL_RATE=196.6; $env:S2_TARGET_DEAL_RATE=98.30; node loadtest/run-scenario.cjs S2 20 60
+
+# 4) 对账与清理
+node loadtest/perf-data.cjs reconcile
+node loadtest/perf-data.cjs cleanup
+```
+
+- `perf-data.cjs`：`setup | reset | tokens | probe | probe-start | probe-wait | status | booking-lags | reconcile | cleanup`，通过 `MYSQL_HOST/MYSQL_PORT` 可指向容器 MySQL（3307）。
+- `run-scenario.cjs`：生成 JMX、执行 JMeter、汇总 JTL、等待记账收敛、做对账并落 `target/perf/<label>-summary.json`；失败也保留摘要。
+- `generate-jmx.cjs`：场景参数化（线程数、到达率、时长、用户 CSV）。摘要与 JMX/JTL 均为一次性证据，不提交仓库。
 
 ## 文档导航
 
-> 文档按 design（设计基线）/ rounds（轮次档案）/ guides（操作指南）/ appendix（附录）分组，完整索引与归档约定见 [docs/README](docs/README.md)。
+> 按 design（设计基线）/ rounds（轮次档案）/ guides（操作指南）/ appendix（附录）分组，完整索引与归档约定见 [docs/README](docs/README.md)。
 
 | 文档 | 内容 |
 |------|------|
-| [01-需求与边界](docs/design/01-需求与边界.md) | 项目定位、角色、A股交易规则口径、业务边界、验收链路、非功能指标 |
-| [02-架构设计](docs/design/02-架构设计.md) | 技术选型、分层架构、分布式技术落地、撮合引擎、部署与集群演进 |
+| [01-需求与边界](docs/design/01-需求与边界.md) | 项目定位、角色、A 股交易规则口径、业务边界、验收链路、非功能指标 |
+| [02-架构设计](docs/design/02-架构设计.md) | 技术选型、分层架构、分布式技术落地、撮合引擎（legacy/striped）、部署与集群演进 |
 | [03-数据库设计](docs/design/03-数据库设计.md) | 18 张表、分库分表、读写分离、一致性与高可用 |
 | [04-核心模块设计](docs/design/04-核心模块设计.md) | 10 个领域模块职责、关键实现、模块间调用链 |
 | [05-接口设计](docs/design/05-接口设计.md) | REST 端点清单、统一约定、错误码 |
-| [06-开发路线图](docs/design/06-开发路线图.md) | 四轮开发计划、阶段简化口径与验收标准 |
-| [第一轮开发规划](docs/rounds/round1/01-开发规划.md) | 第一轮执行计划：现状盘点、口径速查、里程碑 WBS、验收用例与风险 |
-| [第一轮集成验收记录](docs/rounds/round1/02-集成验收记录.md) | 第一轮收官验收归档：A1–A18 结果、三条对账 SQL 零差异、单测与日切/重启证据 |
-| [第二轮开发规划](docs/rounds/round2/01-开发规划.md) | 第二轮执行计划：Redis 缓存/锁、RocketMQ 异步记账、撤单、审计与限流，M0–M6 里程碑 |
-| [第二轮集成验收记录](docs/rounds/round2/02-集成验收记录.md) | 第二轮收官验收归档：B1–B16 结果、A 系列异步复验、四条对账 SQL 零差异 |
-| [第二轮开发过程记录](docs/rounds/round2/03-开发过程记录.md) | M0–M6 逐里程碑执行过程与 DoD 证据 |
-| [第二轮代码审查问题清单](docs/rounds/round2/04-代码审查问题清单.md) | 收官后全量静态审查：16 条核实问题、优先级与建议修复顺序 |
-| [系统操作与前端引入评估](docs/guides/01-系统操作与前端引入评估.md) | 手动全链路操作指南（curl/Knife4j）、交互限制、前端引入分阶段评估与一键演示脚本 |
+| [06-开发路线图](docs/design/06-开发路线图.md) | 各轮开发计划、性能专项插入说明、阶段简化口径与验收标准 |
+| [第一轮开发规划](docs/rounds/round1/01-开发规划.md) / [集成验收](docs/rounds/round1/02-集成验收记录.md) | 单库业务执行计划与 A1–A18 验收归档 |
+| [第二轮开发规划](docs/rounds/round2/01-开发规划.md) / [集成验收](docs/rounds/round2/02-集成验收记录.md) | Redis / RocketMQ 接入计划与 B1–B16 验收归档 |
+| [第二轮开发过程记录](docs/rounds/round2/03-开发过程记录.md) / [代码审查问题清单](docs/rounds/round2/04-代码审查问题清单.md) | M0–M6 过程证据；16 条审查问题及整改 |
+| [round-perf 开发规划](docs/rounds/round-perf/01-开发规划.md) / [集成验收](docs/rounds/round-perf/02-集成验收记录.md) | striped 引擎、组提交、fail-stop 计划与 M0–M5 验收 |
+| [round-perf 基线压测](docs/rounds/round-perf/03-基线压测报告.md) / [升级压测对比](docs/rounds/round-perf/04-升级压测对比报告.md) / [问题复盘](docs/rounds/round-perf/05-开发问题复盘.md) | M0 基线、M6 未达标结论与复盘 |
+| [round-perf2 开发规划](docs/rounds/round-perf2/01-开发规划.md) | N1–N4 优化范围、口径与红线 |
+| [round-perf2 N1](docs/rounds/round-perf2/02-集成验收记录.md) / [N2](docs/rounds/round-perf2/03-N2集成验收记录.md) / [N3](docs/rounds/round-perf2/04-N3集成验收记录.md) / [N4](docs/rounds/round-perf2/05-N4集成验收记录.md) | 逐里程碑验收与环境迁移 |
+| [round-perf2 优化压测对比](docs/rounds/round-perf2/06-优化压测对比报告.md) | 终局对比、冻结线与第三轮输入 |
+| [系统操作与前端引入评估](docs/guides/01-系统操作与前端引入评估.md) | 手动全链路操作指南（curl/Knife4j）、交互限制与前端引入评估（前端已落地，见 `web/`） |
 | [高性能撮合演进](docs/appendix/01-高性能撮合演进.md) | 面试知识扩展，**不属于当前实现范围** |
+
+## 目录结构
+
+```
+paper-trade/
+├── src/main/java/com/stocksim/   10 个领域包 + 启动类
+├── src/test/java/                443 个用例（66 个测试类）
+├── sql/                          18 张表 DDL + 演示种子
+├── docker/                       RocketMQ 4.9.x compose 与 broker 配置
+├── web/                          Vue 3 前端（Vite :5173，代理 /api → :8080）
+├── loadtest/                     JMeter 场景生成、压测数据与对账脚本
+└── docs/                         设计基线 / 轮次档案 / 操作指南 / 附录
+```
 
 ## 脚本
 
 - `sql/schema.sql`：核心 13 表 DDL（`IF NOT EXISTS` 可重复执行）
-- `sql/schema_ext.sql`：扩展 5 表 DDL（stock_price_tick / order_status_log / risk_rule / sys_operation_log / deal_booking_task）。**第二轮起必需**（order_status_log / sys_operation_log / deal_booking_task 已接业务；tick / risk_rule 为后续轮次预留）
-- `sql/seed.sql`：演示种子数据（5 只股票 + 行情初始化 + 管理员/测试用户 + user02 初始持仓与流水，`INSERT IGNORE` 可重复执行）
+- `sql/schema_ext.sql`：扩展 5 表 DDL（stock_price_tick / order_status_log / risk_rule / sys_operation_log / deal_booking_task）。order_status_log / sys_operation_log / deal_booking_task 已接业务；tick / risk_rule 为后续轮次预留
+- `sql/seed.sql`：演示种子（5 只股票 + 行情初始化 + 管理员/测试用户 + user02 初始持仓与流水，`INSERT IGNORE` 可重复执行）
 - `docker/rocketmq-compose.yml`：RocketMQ 4.9.x namesrv + broker（brokerIP1=127.0.0.1、broker 堆 512m、autoCreateTopicEnable）
+- `loadtest/perf-data.cjs`：压测数据造数/重置/令牌/探针/对账/清理
+- `loadtest/run-scenario.cjs` / `generate-jmx.cjs`：S1–S4 场景执行与 JMX 生成
+- `web/`：Vue 3 前端工程（`npm run dev` / `npm run build`）
 
 ## 开发轮次
 
-1. **单库基础业务**（无中间件，内存撮合）✅ 已完成并通过验收 → 2. **Redis / RocketMQ 接入** ✅ 已完成并通过验收 → 3. **分库分表与主从** → 4. **清算对账与压测**
+第一轮 单库基础业务 → 第二轮 Redis / RocketMQ 接入 → 性能专项 round-perf（striped 引擎，M6 未达标）→ 性能专项二轮 round-perf2（单机优化与基线冻结）→ 第三轮 分库分表与主从 → 第四轮 完整清算、三方对账与指标验证。每轮是最终架构的子集，包结构、表名、状态机语义一次定准，后续只加中间件与路由。
 
 ## 技术栈
 
-- **已用**：JDK 21 · Spring Boot 3.2.11 · MyBatis-Plus 3.5.7 · MySQL 8.0 · Redisson 3.25.0（Redis 5.0+：缓存/布隆/分布式锁/限流）· rocketmq-spring-boot-starter 2.3.1（client 5.3.0，broker 4.9.x：事务消息异步记账）· JJWT 0.12.6 · Knife4j 4.4.0 · Hutool 5.8 · spring-security-crypto（仅 BCrypt）
-- **后续轮次规划**（尚未引入）：ShardingSphere-JDBC 5.5
+- **已用**：JDK 21 · Spring Boot 3.2.11 · MyBatis-Plus 3.5.7 · MySQL 8.0（实测 8.0.41）· Redis 5.0+（实测 5.0.14，缓存/布隆/分布式锁/限流）· Redisson 3.25.0 · RocketMQ 4.9.5（rocketmq-spring-boot-starter 2.3.1 / client 5.3.0）· JJWT 0.12.6 · Knife4j 4.4.0 · Hutool 5.8.29 · spring-security-crypto（仅 BCrypt）· Spring Boot Actuator（指标/SLO）
+- **前端**：Vue 3.5 · TypeScript 5.6 · Vite 6 · Element Plus 2.9 · Pinia 2.3 · Vue Router 4.5 · Axios
+- **测试/压测**：JUnit 5 / Spring Boot Test · JMeter 5.6.3（本地外部工具，不入 `pom.xml`）· Node.js 压测脚本
+- **后续轮次规划（尚未引入）**：ShardingSphere-JDBC 5.5.x（分库分表与读写分离）
