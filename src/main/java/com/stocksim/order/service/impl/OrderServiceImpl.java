@@ -2,7 +2,6 @@ package com.stocksim.order.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.stocksim.account.dto.AccountResponse;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.Amounts;
 import com.stocksim.common.BizException;
@@ -51,9 +50,7 @@ import java.util.concurrent.locks.Lock;
 @Service
 public class OrderServiceImpl implements OrderService {
 
-    private static final int MAX_CAS_RETRY = 3;
     private static final int DIRECTION_BUY = 1;
-    private static final int DIRECTION_SELL = 2;
 
     private final TradeOrderMapper tradeOrderMapper;
     private final StockService stockService;
@@ -101,12 +98,6 @@ public class OrderServiceImpl implements OrderService {
         Timer.Sample account = null;
         boolean accepted = false;
         try {
-            TradeOrder existing = findByRequest(userId, request.requestId());
-            if (existing != null) {
-                accepted = true;
-                stopValidate(validate, validateDone, true);
-                return toResponse(existing);
-            }
             if (tradeProperties.isSessionCheckEnabled()
                     && !TradingSession.inSession(LocalDateTime.now(TradeCalendar.ZONE))) {
                 throw new BizException(ErrorCode.NOT_TRADING_SESSION, "非交易时段");
@@ -115,27 +106,19 @@ public class OrderServiceImpl implements OrderService {
             if (stock.status() == null || stock.status() != 1) {
                 throw new BizException(ErrorCode.STOCK_SUSPENDED, "股票停牌或退市");
             }
-            // CAC-03：涨跌停与 trade_date 是下单硬约束，必须读 DB 权威值，不能用会滞后的行情缓存
+            // CAC-03：涨跌停与 trade_date 是下单硬约束，读进程内权威行情（DB 回源 + 失效推送）
             QuoteResponse quote = quoteService.getQuoteAuthoritative(request.stockCode());
             if (request.price().compareTo(quote.limitUpPrice()) > 0
                     || request.price().compareTo(quote.limitDownPrice()) < 0) {
                 throw new BizException(ErrorCode.PRICE_LIMIT, "委托价超出涨跌停范围");
             }
             boolean buy = request.direction() == DIRECTION_BUY;
-            PositionResponse position = buy ? null : positionService.getPosition(userId, request.stockCode());
-            validateLot(request, stock, position);
-            if (!buy) {
-                validateSellPosition(request.quantity(), position);
-            }
+            // 零股卖出须一次性清仓，仅该冷路径回读持仓；整手卖出交给冻结条件 UPDATE
+            PositionResponse oddLotPosition = !buy && request.quantity() % stock.lotSize() != 0
+                    ? positionService.getPosition(userId, request.stockCode()) : null;
+            validateLot(request, stock, oddLotPosition);
             BigDecimal amount = Amounts.round2(request.price().multiply(BigDecimal.valueOf(request.quantity())));
             BigDecimal freezeAmount = buy ? amount.add(feeCalculator.buyFeeEstimate(amount)) : BigDecimal.ZERO;
-            AccountResponse accountInfo = accountService.getAccount(userId);
-            if (buy && accountInfo.availableAmount().compareTo(freezeAmount) < 0) {
-                throw new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足");
-            }
-            if (accountInfo.status() == null || accountInfo.status() != 1) {
-                throw new BizException(ErrorCode.ACCOUNT_FROZEN, "账户状态异常");
-            }
             stopValidate(validate, validateDone, true);
 
             account = stats.startAcceptAccount();
@@ -155,26 +138,15 @@ public class OrderServiceImpl implements OrderService {
                 throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
             }
             try {
-                for (int attempt = 0; attempt < MAX_CAS_RETRY; attempt++) {
-                    try {
-                        // RR 隔离级别下同事务重读仍是旧快照，CAS 重试必须每次开新事务
-                        OrderResponse response = transactionTemplate.execute(status -> {
-                            stopAtCommit(pure, pureDone, accountSample, accountDone);
-                            return doCreateOrder(userId, request, quote, freezeAmount);
-                        });
-                        accepted = true;
-                        return response;
-                    } catch (DuplicateKeyException e) {
-                        accepted = true;
-                        return toResponse(requireByRequest(userId, request.requestId()));
-                    } catch (BizException e) {
-                        if (e.getErrorCode() != ErrorCode.SYSTEM_BUSY) {
-                            throw e;
-                        }
-                        // 账户/持仓 CAS 冲突，换事务重试
-                    }
-                }
-                throw new BizException(ErrorCode.SYSTEM_BUSY, "下单并发冲突，请重试");
+                OrderResponse response = transactionTemplate.execute(status -> {
+                    stopAtCommit(pure, pureDone, accountSample, accountDone);
+                    return doCreateOrder(userId, request, quote, freezeAmount);
+                });
+                accepted = true;
+                return response;
+            } catch (DuplicateKeyException e) {
+                accepted = true;
+                return toResponse(requireByRequest(userId, request.requestId()));
             } finally {
                 lock.unlock();
             }
@@ -301,10 +273,6 @@ public class OrderServiceImpl implements OrderService {
 
     private OrderResponse doCreateOrder(Long userId, CreateOrderRequest request, QuoteResponse quote,
                                         BigDecimal freezeAmount) {
-        TradeOrder existing = findByRequest(userId, request.requestId());
-        if (existing != null) {
-            return toResponse(existing);
-        }
         boolean buy = request.direction() == DIRECTION_BUY;
         String orderNo = bizNoGenerator.orderNo();
         TradeOrder order = new TradeOrder();
@@ -326,13 +294,14 @@ public class OrderServiceImpl implements OrderService {
         order.setExpireTime(quote.tradeDate().atTime(15, 0));
         order.setSource(1);
         order.setCreateTime(LocalDateTime.now(TradeCalendar.ZONE));
+        // T1：订单 INSERT + 冻结条件 UPDATE + 流水 INSERT SELECT，一次 COMMIT
+        tradeOrderMapper.insert(order);
         if (buy) {
             accountService.freeze(userId, freezeAmount, BizNoGenerator.orderFreezeFund(orderNo), orderNo);
         } else {
-            positionService.freeze(userId, request.stockCode(), request.quantity(),
+            positionService.freeze(userId, request.stockCode(), request.quantity(), quote.tradeDate(),
                     BizNoGenerator.orderFreezePosition(orderNo), orderNo);
         }
-        tradeOrderMapper.insert(order);
         eventPublisher.publishEvent(new OrderCreatedEvent(OrderSnapshot.from(order)));
         return toResponse(order);
     }
@@ -347,18 +316,6 @@ public class OrderServiceImpl implements OrderService {
         } else if (qty % lotSize != 0 && (position == null || qty != position.availableQty())) {
             // 卖出零股须一次性委托全部可卖持仓
             throw new BizException(ErrorCode.NOT_LOT_SIZE, "零股卖出须一次性委托");
-        }
-    }
-
-    private void validateSellPosition(long qty, PositionResponse position) {
-        if (position == null) {
-            throw new BizException(ErrorCode.POSITION_NOT_ENOUGH, "持仓不存在");
-        }
-        if (position.availableQty() < qty) {
-            if (position.totalQty() - position.frozenQty() >= qty) {
-                throw new BizException(ErrorCode.T_PLUS_ONE, "当日买入股份当日不可卖");
-            }
-            throw new BizException(ErrorCode.POSITION_NOT_ENOUGH, "可卖持仓不足");
         }
     }
 

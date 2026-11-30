@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
@@ -44,6 +45,8 @@ class SettlementLeaderLockTest {
     @Mock
     private MatchDispatcher dispatcher;
     @Mock
+    private ApplicationEventPublisher eventPublisher;
+    @Mock
     private Lock leader;
 
     @Test
@@ -51,7 +54,8 @@ class SettlementLeaderLockTest {
         when(lockProvider.settlementLeaderLock()).thenReturn(leader);
         when(leader.tryLock(0, TimeUnit.SECONDS)).thenReturn(false);
         SettlementService service = new SettlementService(tradeOrderMapper, stockQuoteMapper, stockInfoMapper,
-                userPositionMapper, cacheClient, lockProvider, orderCancelService, batchMapper, dispatcher);
+                userPositionMapper, cacheClient, lockProvider, orderCancelService, batchMapper, dispatcher,
+                eventPublisher);
 
         assertThatThrownBy(service::run)
                 .isInstanceOf(BizException.class)

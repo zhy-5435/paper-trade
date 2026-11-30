@@ -6,6 +6,7 @@ import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.properties.CacheProperties;
 import com.stocksim.common.properties.QuoteProperties;
 import com.stocksim.common.properties.TradeProperties;
+import com.stocksim.stock.cache.AuthoritativeQuoteCache;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 
@@ -35,13 +37,16 @@ class QuoteServiceImplAccumulateTest {
     private StockQuoteMapper stockQuoteMapper;
     @Mock
     private RedisCacheClient cacheClient;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     private QuoteServiceImpl service;
 
     @BeforeEach
     void setUp() {
         service = new QuoteServiceImpl(stockInfoMapper, stockQuoteMapper,
-                new QuoteProperties(), new TradeProperties(), cacheClient, new CacheProperties());
+                new QuoteProperties(), new TradeProperties(), cacheClient, new CacheProperties(),
+                new AuthoritativeQuoteCache(), eventPublisher);
     }
 
     @Test

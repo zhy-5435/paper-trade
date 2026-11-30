@@ -11,14 +11,17 @@ import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.properties.CacheProperties;
 import com.stocksim.common.properties.QuoteProperties;
 import com.stocksim.common.properties.TradeProperties;
+import com.stocksim.stock.cache.AuthoritativeQuoteCache;
 import com.stocksim.stock.dto.QuoteResponse;
 import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
+import com.stocksim.stock.event.QuoteChangedEvent;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import com.stocksim.stock.service.QuoteService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,16 +43,22 @@ public class QuoteServiceImpl implements QuoteService {
     private final TradeProperties tradeProperties;
     private final RedisCacheClient cacheClient;
     private final CacheProperties cacheProperties;
+    private final AuthoritativeQuoteCache authoritativeCache;
+    private final ApplicationEventPublisher eventPublisher;
 
     public QuoteServiceImpl(StockInfoMapper stockInfoMapper, StockQuoteMapper stockQuoteMapper,
                             QuoteProperties quoteProperties, TradeProperties tradeProperties,
-                            RedisCacheClient cacheClient, CacheProperties cacheProperties) {
+                            RedisCacheClient cacheClient, CacheProperties cacheProperties,
+                            AuthoritativeQuoteCache authoritativeCache,
+                            ApplicationEventPublisher eventPublisher) {
         this.stockInfoMapper = stockInfoMapper;
         this.stockQuoteMapper = stockQuoteMapper;
         this.quoteProperties = quoteProperties;
         this.tradeProperties = tradeProperties;
         this.cacheClient = cacheClient;
         this.cacheProperties = cacheProperties;
+        this.authoritativeCache = authoritativeCache;
+        this.eventPublisher = eventPublisher;
     }
 
     @Override
@@ -76,6 +85,24 @@ public class QuoteServiceImpl implements QuoteService {
 
     @Override
     public QuoteResponse getQuoteAuthoritative(String stockCode) {
+        QuoteResponse cached = authoritativeCache.get(stockCode);
+        if (cached != null) {
+            return cached;
+        }
+        QuoteResponse resp = loadAuthoritative(stockCode);
+        authoritativeCache.put(resp);
+        return resp;
+    }
+
+    @Override
+    public int preloadAuthoritativeQuotes() {
+        List<StockQuote> all = stockQuoteMapper.selectList(null);
+        List<QuoteResponse> responses = all.stream().map(this::toResponse).toList();
+        authoritativeCache.putAll(responses);
+        return responses.size();
+    }
+
+    private QuoteResponse loadAuthoritative(String stockCode) {
         StockQuote quote = stockQuoteMapper.selectOne(
                 new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getStockCode, stockCode));
         if (quote == null) {
@@ -148,6 +175,7 @@ public class QuoteServiceImpl implements QuoteService {
             update.setQuoteTime(LocalDateTime.now(TradeCalendar.ZONE));
             if (stockQuoteMapper.updateById(update) > 0) {
                 cacheClient.delete(CacheKeys.quote(stockCode));
+                eventPublisher.publishEvent(new QuoteChangedEvent(stockCode));
                 return true;
             }
         }

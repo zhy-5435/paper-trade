@@ -31,6 +31,8 @@ import java.util.concurrent.locks.Lock;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -212,37 +214,66 @@ class AccountServiceImplTest {
     }
 
     @Test
-    void 冻结_余额不变冻结增加() {
-        when(userAccountMapper.selectOne(any())).thenReturn(account("1000.00", "0.00"));
-        when(userAccountMapper.updateById(any(UserAccount.class))).thenReturn(1);
+    void 冻结_条件更新增加冻结并写流水() {
+        when(userAccountMapper.freezeForOrder(2L, new BigDecimal("200.00"))).thenReturn(1);
+        when(fundFlowMapper.insertFreezeFlow(anyLong(), eq("O1F3"), eq(2L), eq(new BigDecimal("200.00")), eq("O1")))
+                .thenReturn(1);
 
         accountService.freeze(2L, new BigDecimal("200.00"), "O1F3", "O1");
 
-        ArgumentCaptor<UserAccount> updateCaptor = ArgumentCaptor.forClass(UserAccount.class);
-        verify(userAccountMapper).updateById(updateCaptor.capture());
-        assertThat(updateCaptor.getValue().getBalance()).isEqualByComparingTo("1000.00");
-        assertThat(updateCaptor.getValue().getFrozenAmount()).isEqualByComparingTo("200.00");
-
-        ArgumentCaptor<FundFlow> flowCaptor = ArgumentCaptor.forClass(FundFlow.class);
-        verify(fundFlowMapper).insert(flowCaptor.capture());
-        FundFlow flow = flowCaptor.getValue();
-        assertThat(flow.getFlowType()).isEqualTo(3);
-        assertThat(flow.getChangeBalance()).isEqualByComparingTo("0.00");
-        assertThat(flow.getChangeFrozen()).isEqualByComparingTo("200.00");
-        assertThat(flow.getFrozenAfter()).isEqualByComparingTo("200.00");
-        assertThat(flow.getBizType()).isEqualTo(1);
-        assertThat(flow.getRequestId()).isNull();
-        assertThat(flow.getFlowNo()).isEqualTo("O1F3");
+        verify(userAccountMapper).freezeForOrder(2L, new BigDecimal("200.00"));
+        verify(fundFlowMapper).insertFreezeFlow(anyLong(), eq("O1F3"), eq(2L), eq(new BigDecimal("200.00")), eq("O1"));
+        verify(userAccountMapper, never()).updateById(any(UserAccount.class));
+        verify(userAccountMapper, never()).selectOne(any());
     }
 
     @Test
     void 冻结超可用_2001() {
-        when(userAccountMapper.selectOne(any())).thenReturn(account("100.00", "60.00"));
+        when(userAccountMapper.freezeForOrder(2L, new BigDecimal("50.00"))).thenReturn(0);
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("100.00", "60.00"));
 
         assertThatThrownBy(() -> accountService.freeze(2L, new BigDecimal("50.00"), "O1F3", "O1"))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(2001);
+        verify(fundFlowMapper, never()).insertFreezeFlow(anyLong(), any(), any(), any(), any());
+    }
+
+    @Test
+    void 冻结账户状态异常_2002() {
+        UserAccount frozen = account("1000.00", "0.00");
+        frozen.setStatus(0);
+        when(userAccountMapper.freezeForOrder(2L, new BigDecimal("200.00"))).thenReturn(0);
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(frozen);
+
+        assertThatThrownBy(() -> accountService.freeze(2L, new BigDecimal("200.00"), "O1F3", "O1"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode().getCode())
+                .isEqualTo(2002);
+    }
+
+    @Test
+    void 冻结账户不存在_1001() {
+        when(userAccountMapper.freezeForOrder(2L, new BigDecimal("200.00"))).thenReturn(0);
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(null);
+
+        assertThatThrownBy(() -> accountService.freeze(2L, new BigDecimal("200.00"), "O1F3", "O1"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode().getCode())
+                .isEqualTo(1001);
+    }
+
+    @Test
+    void 冻结流水写入0行_5001() {
+        when(userAccountMapper.freezeForOrder(2L, new BigDecimal("200.00"))).thenReturn(1);
+        when(fundFlowMapper.insertFreezeFlow(anyLong(), eq("O1F3"), eq(2L), eq(new BigDecimal("200.00")), eq("O1")))
+                .thenReturn(0);
+
+        assertThatThrownBy(() -> accountService.freeze(2L, new BigDecimal("200.00"), "O1F3", "O1"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode().getCode())
+                .isEqualTo(5001);
+        verify(userAccountMapper, never()).selectByUserIdForUpdate(any());
     }
 
     @Test
@@ -340,19 +371,6 @@ class AccountServiceImplTest {
                         e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
         verify(userAccountMapper).selectOne(any());
         verify(fundFlowMapper, never()).insertBatch(any());
-    }
-
-    @Test
-    void 内部记账CAS冲突_单次即抛不重试() {
-        when(userAccountMapper.selectOne(any())).thenReturn(account("1000.00", "0.00"));
-        when(userAccountMapper.updateById(any(UserAccount.class))).thenReturn(0);
-
-        assertThatThrownBy(() -> accountService.freeze(2L, new BigDecimal("200.00"), "O1F3", "O1"))
-                .isInstanceOf(BizException.class)
-                .extracting(e -> ((BizException) e).getErrorCode().getCode())
-                .isEqualTo(5001);
-        verify(userAccountMapper, times(1)).updateById(any(UserAccount.class));
-        verify(fundFlowMapper, never()).insert(any(FundFlow.class));
     }
 
     @Test

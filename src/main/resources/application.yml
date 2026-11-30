@@ -82,6 +82,9 @@ management:
         include: health,info,metrics
 
 stocksim:
+  lock:
+    # 单实例默认 local（1024 条带有界本地锁）；集群多实例必须改 redisson
+    provider: local
   jwt:
     # 必须配置（JWT_SECRET 环境变量或 application-local.yml），缺失/默认值/不足 32 字节拒绝启动（SEC-01）
     secret: ${JWT_SECRET:}

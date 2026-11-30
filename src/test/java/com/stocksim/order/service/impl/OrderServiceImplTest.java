@@ -173,8 +173,6 @@ class OrderServiceImplTest {
     void 买单成功_冻结1005_状态1() {
         txRunsCallback();
         stubListedStock();
-        when(accountService.getAccount(2L)).thenReturn(account("100000.00", 1));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(bizNoGenerator.orderNo()).thenReturn("O1");
 
         OrderResponse resp = orderService.createOrder(2L, buy("r1", "10.00", 100));
@@ -188,12 +186,14 @@ class OrderServiceImplTest {
         assertThat(resp.expireTime()).isEqualTo(TRADE_DATE.atTime(15, 0));
 
         verify(accountService).freeze(eq(2L), eq(new BigDecimal("1005.00")), eq("O1F3"), eq("O1"));
+        verify(accountService, never()).getAccount(any());
+        verify(positionService, never()).getPosition(any(), any());
         ArgumentCaptor<TradeOrder> captor = ArgumentCaptor.forClass(TradeOrder.class);
         verify(tradeOrderMapper).insert(captor.capture());
         assertThat(captor.getValue().getFrozenAmount()).isEqualByComparingTo("1005.00");
         assertThat(captor.getValue().getStatus()).isEqualTo(1);
         assertThat(captor.getValue().getRequestId()).isEqualTo("r1");
-        verify(positionService, never()).freeze(any(), any(), anyLong(), any(), any());
+        verify(positionService, never()).freeze(any(), any(), anyLong(), any(), any(), any());
         verify(quoteService, never()).getQuote(org.mockito.ArgumentMatchers.anyString());
         verify(quoteService).getQuoteAuthoritative("600000");
 
@@ -243,8 +243,6 @@ class OrderServiceImplTest {
             }
         });
         stubListedStock();
-        when(accountService.getAccount(2L)).thenReturn(account("100000.00", 1));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(bizNoGenerator.orderNo()).thenReturn("O1");
 
         service.createOrder(2L, buy("r1", "10.00", 100));
@@ -262,9 +260,6 @@ class OrderServiceImplTest {
     void 卖单成功_冻结持仓100() {
         txRunsCallback();
         stubListedStock();
-        when(positionService.getPosition(2L, "600000")).thenReturn(position(1000, 0, 0));
-        when(accountService.getAccount(2L)).thenReturn(account("0.00", 1));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(bizNoGenerator.orderNo()).thenReturn("O2");
 
         OrderResponse resp = orderService.createOrder(2L, sell("s1", "10.00", 100));
@@ -272,20 +267,25 @@ class OrderServiceImplTest {
         assertThat(resp.direction()).isEqualTo(2);
         assertThat(resp.frozenQty()).isEqualTo(100);
         assertThat(resp.frozenAmount()).isEqualByComparingTo("0.00");
-        verify(positionService).freeze(2L, "600000", 100L, "O2P4", "O2");
+        verify(positionService, never()).getPosition(any(), any());
+        verify(positionService).freeze(2L, "600000", 100L, TRADE_DATE, "O2P4", "O2");
         verify(accountService, never()).freeze(any(), any(), any(), any());
     }
 
     @Test
-    void 重复requestId_返回原单不冻结() {
+    void 重复requestId_唯一键冲突返回原单不冻结() {
+        txRunsCallback();
+        stubListedStock();
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+        when(tradeOrderMapper.insert(any(TradeOrder.class))).thenThrow(new DuplicateKeyException("uk_user_request"));
         when(tradeOrderMapper.selectOne(any())).thenReturn(existingOrder());
 
         OrderResponse resp = orderService.createOrder(2L, buy("r1", "10.00", 100));
 
         assertThat(resp.orderNo()).isEqualTo("O999");
         verify(accountService, never()).freeze(any(), any(), any(), any());
-        verify(tradeOrderMapper, never()).insert(any(TradeOrder.class));
-        verifyNoInteractions(stockService, quoteService, transactionTemplate);
+        verify(positionService, never()).freeze(any(), any(), anyLong(), any(), any(), any());
+        verify(tradeOrderMapper).insert(any(TradeOrder.class));
     }
 
     @Test
@@ -360,20 +360,21 @@ class OrderServiceImplTest {
         txRunsCallback();
         stubListedStock();
         when(positionService.getPosition(2L, "600000")).thenReturn(position(50, 0, 0));
-        when(accountService.getAccount(2L)).thenReturn(account("0.00", 1));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(bizNoGenerator.orderNo()).thenReturn("O3");
 
         OrderResponse resp = orderService.createOrder(2L, sell("s1", "10.00", 50));
 
         assertThat(resp.frozenQty()).isEqualTo(50);
-        verify(positionService).freeze(2L, "600000", 50L, "O3P4", "O3");
+        verify(positionService).freeze(2L, "600000", 50L, TRADE_DATE, "O3P4", "O3");
     }
 
     @Test
     void 当日买入不可卖_3003() {
+        txRunsCallback();
         stubListedStock();
-        when(positionService.getPosition(2L, "600000")).thenReturn(position(100, 0, 100));
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+        doThrow(new BizException(ErrorCode.T_PLUS_ONE, "当日买入股份当日不可卖"))
+                .when(positionService).freeze(eq(2L), eq("600000"), eq(100L), eq(TRADE_DATE), eq("O1P4"), eq("O1"));
 
         assertThatThrownBy(() -> orderService.createOrder(2L, sell("s1", "10.00", 100)))
                 .isInstanceOf(BizException.class)
@@ -383,8 +384,11 @@ class OrderServiceImplTest {
 
     @Test
     void 可卖持仓不足_2003() {
+        txRunsCallback();
         stubListedStock();
-        when(positionService.getPosition(2L, "600000")).thenReturn(position(100, 0, 0));
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+        doThrow(new BizException(ErrorCode.POSITION_NOT_ENOUGH, "可卖持仓不足"))
+                .when(positionService).freeze(eq(2L), eq("600000"), eq(200L), eq(TRADE_DATE), eq("O1P4"), eq("O1"));
 
         assertThatThrownBy(() -> orderService.createOrder(2L, sell("s1", "10.00", 200)))
                 .isInstanceOf(BizException.class)
@@ -394,8 +398,11 @@ class OrderServiceImplTest {
 
     @Test
     void 无持仓卖出_2003() {
+        txRunsCallback();
         stubListedStock();
-        when(positionService.getPosition(2L, "600000")).thenReturn(null);
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+        doThrow(new BizException(ErrorCode.POSITION_NOT_ENOUGH, "持仓不存在"))
+                .when(positionService).freeze(eq(2L), eq("600000"), eq(100L), eq(TRADE_DATE), eq("O1P4"), eq("O1"));
 
         assertThatThrownBy(() -> orderService.createOrder(2L, sell("s1", "10.00", 100)))
                 .isInstanceOf(BizException.class)
@@ -405,20 +412,26 @@ class OrderServiceImplTest {
 
     @Test
     void 可用资金不足_2001() {
+        txRunsCallback();
         stubListedStock();
-        when(accountService.getAccount(2L)).thenReturn(account("1000.00", 1));
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+        doThrow(new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足"))
+                .when(accountService).freeze(eq(2L), any(), eq("O1F3"), eq("O1"));
 
         assertThatThrownBy(() -> orderService.createOrder(2L, buy("r1", "10.00", 100)))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(2001);
-        verify(tradeOrderMapper, never()).insert(any(TradeOrder.class));
+        verify(accountService, never()).getAccount(any());
     }
 
     @Test
     void 账户冻结_2002() {
+        txRunsCallback();
         stubListedStock();
-        when(accountService.getAccount(2L)).thenReturn(account("100000.00", 0));
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+        doThrow(new BizException(ErrorCode.ACCOUNT_FROZEN, "账户状态异常"))
+                .when(accountService).freeze(eq(2L), any(), eq("O1F3"), eq("O1"));
 
         assertThatThrownBy(() -> orderService.createOrder(2L, buy("r1", "10.00", 100)))
                 .isInstanceOf(BizException.class)
@@ -430,10 +443,9 @@ class OrderServiceImplTest {
     void 并发重复提交_唯一键冲突返回原单() {
         txRunsCallback();
         stubListedStock();
-        when(accountService.getAccount(2L)).thenReturn(account("100000.00", 1));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(null, null, existingOrder());
         when(bizNoGenerator.orderNo()).thenReturn("O1");
         when(tradeOrderMapper.insert(any(TradeOrder.class))).thenThrow(new DuplicateKeyException("uk_user_request"));
+        when(tradeOrderMapper.selectOne(any())).thenReturn(existingOrder());
 
         OrderResponse resp = orderService.createOrder(2L, buy("r1", "10.00", 100));
 
@@ -441,20 +453,18 @@ class OrderServiceImplTest {
     }
 
     @Test
-    void CAS冲突_换事务重试后成功() {
+    void 冻结不变量破坏_不重试直接抛出() {
         txRunsCallback();
         stubListedStock();
-        when(accountService.getAccount(2L)).thenReturn(account("100000.00", 1));
-        when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(bizNoGenerator.orderNo()).thenReturn("O1");
-        doThrow(new BizException(ErrorCode.SYSTEM_BUSY, "账户并发冲突"))
-                .doNothing()
+        doThrow(new BizException(ErrorCode.SYSTEM_BUSY, "账户冻结失败"))
                 .when(accountService).freeze(eq(2L), any(), eq("O1F3"), eq("O1"));
 
-        OrderResponse resp = orderService.createOrder(2L, buy("r1", "10.00", 100));
-
-        assertThat(resp.orderNo()).isEqualTo("O1");
-        verify(accountService, times(2)).freeze(eq(2L), any(), eq("O1F3"), eq("O1"));
+        assertThatThrownBy(() -> orderService.createOrder(2L, buy("r1", "10.00", 100)))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode().getCode())
+                .isEqualTo(5001);
+        verify(accountService, times(1)).freeze(eq(2L), any(), eq("O1F3"), eq("O1"));
         verify(tradeOrderMapper, times(1)).insert(any(TradeOrder.class));
     }
 

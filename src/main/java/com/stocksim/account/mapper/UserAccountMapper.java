@@ -12,6 +12,11 @@ import java.math.BigDecimal;
 @Mapper
 public interface UserAccountMapper extends BaseMapper<UserAccount> {
 
+    @Update("UPDATE user_account SET frozen_amount = frozen_amount + #{amount}, version = version + 1, "
+            + "update_time = NOW(3) WHERE user_id = #{userId} AND deleted = 0 AND status = 1 "
+            + "AND balance - frozen_amount >= #{amount}")
+    int freezeForOrder(@Param("userId") Long userId, @Param("amount") BigDecimal amount);
+
     @Select("SELECT * FROM user_account WHERE user_id = #{userId} AND deleted = 0 FOR UPDATE")
     UserAccount selectByUserIdForUpdate(@Param("userId") Long userId);
 

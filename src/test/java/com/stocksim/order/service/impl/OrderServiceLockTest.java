@@ -69,15 +69,12 @@ class OrderServiceLockTest {
         OrderServiceImpl service = new OrderServiceImpl(tradeOrderMapper, stockService, quoteService,
                 accountService, positionService, new FeeCalculator(tradeProperties), bizNoGenerator,
                 tradeProperties, transactionTemplate, eventPublisher, lockProvider, orderStatusLogMapper, stats);
-        when(tradeOrderMapper.selectOne(any())).thenReturn(null);
         when(stockService.getStock("600000")).thenReturn(new StockResponse("600000", "浦发银行", 1, 1,
                 new BigDecimal("10.00"), new BigDecimal("0.10"), 100, 1, LocalDate.of(2020, 1, 1)));
         when(quoteService.getQuoteAuthoritative("600000")).thenReturn(new QuoteResponse("600000", LocalDate.of(2026, 11, 16),
                 new BigDecimal("10.00"), null, new BigDecimal("10.00"), null, null,
                 new BigDecimal("11.00"), new BigDecimal("9.00"), 0L, BigDecimal.ZERO, BigDecimal.ZERO,
                 LocalDateTime.of(2026, 11, 16, 9, 30)));
-        when(accountService.getAccount(2L)).thenReturn(new AccountResponse("A2", "CNY",
-                new BigDecimal("100000.00"), BigDecimal.ZERO, new BigDecimal("100000.00"), BigDecimal.ZERO, 1));
         when(lockProvider.accountLock(2L)).thenReturn(lock);
         when(lock.tryLock(3, TimeUnit.SECONDS)).thenReturn(false);
 

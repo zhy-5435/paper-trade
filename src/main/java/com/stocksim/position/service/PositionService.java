@@ -23,9 +23,9 @@ public interface PositionService {
 
     /**
      * 内部记账（供 order/match/settlement 在调用方事务内调用）。
-     * CAS 冲突抛 BizException 整体回滚，由调用方重试；流水号按 03§六.3 派生传入。
+     * 冻结走条件 UPDATE（可卖不足/T+1 0 行回读归因），流水同事务写入；流水号按 03§六.3 派生传入。
      */
-    void freeze(Long userId, String stockCode, long qty, String flowNo, String bizNo);
+    void freeze(Long userId, String stockCode, long qty, LocalDate tradeDate, String flowNo, String bizNo);
 
     void unfreeze(Long userId, String stockCode, long qty, String flowNo, String bizNo);
 

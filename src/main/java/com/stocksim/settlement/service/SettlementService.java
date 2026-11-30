@@ -23,9 +23,11 @@ import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
+import com.stocksim.stock.event.QuoteChangedEvent;
 import com.stocksim.stock.util.PriceLimits;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -60,12 +62,13 @@ public class SettlementService {
     private final OrderCancelService orderCancelService;
     private final SettlementBatchMapper batchMapper;
     private final MatchDispatcher dispatcher;
+    private final ApplicationEventPublisher eventPublisher;
 
     public SettlementService(TradeOrderMapper tradeOrderMapper, StockQuoteMapper stockQuoteMapper,
                              StockInfoMapper stockInfoMapper, UserPositionMapper userPositionMapper,
                              RedisCacheClient cacheClient, LockProvider lockProvider,
                              OrderCancelService orderCancelService, SettlementBatchMapper batchMapper,
-                             MatchDispatcher dispatcher) {
+                             MatchDispatcher dispatcher, ApplicationEventPublisher eventPublisher) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.stockQuoteMapper = stockQuoteMapper;
         this.stockInfoMapper = stockInfoMapper;
@@ -75,6 +78,7 @@ public class SettlementService {
         this.orderCancelService = orderCancelService;
         this.batchMapper = batchMapper;
         this.dispatcher = dispatcher;
+        this.eventPublisher = eventPublisher;
     }
 
     public SettlementResult run() {
@@ -180,6 +184,7 @@ public class SettlementService {
             }
             if (doneStep < SettlementBatch.STEP_QUOTE_CUT) {
                 cutQuotes = cutQuotes(closeDate, nextDate);
+                eventPublisher.publishEvent(QuoteChangedEvent.all());
                 batchMapper.advanceStep(batch.getId(), SettlementBatch.STEP_QUOTE_CUT);
             }
             if (doneStep < SettlementBatch.STEP_TODAY_BUY_CLEARED) {

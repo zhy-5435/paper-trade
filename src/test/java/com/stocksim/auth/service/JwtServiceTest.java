@@ -39,8 +39,11 @@ class JwtServiceTest {
     void tamperedTokenRejected() {
         JwtService service = serviceWithExpireHours(24);
         String token = service.generate(42L, "user01", 1);
-        char last = token.charAt(token.length() - 1);
-        String tampered = token.substring(0, token.length() - 1) + (last == 'A' ? 'B' : 'A');
+        // 改签名尾字符可能只动到 base64 填充位导致签名解码不变，改中段字符确保篡改生效
+        int index = token.length() / 2;
+        char original = token.charAt(index);
+        char replacement = original == 'A' ? 'B' : 'A';
+        String tampered = token.substring(0, index) + replacement + token.substring(index + 1);
         assertThatThrownBy(() -> service.parse(tampered)).isInstanceOf(JwtException.class);
     }
 

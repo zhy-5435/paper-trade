@@ -7,8 +7,10 @@ import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.properties.CacheProperties;
 import com.stocksim.stock.dto.CreateStockRequest;
 import com.stocksim.stock.dto.StockResponse;
+import com.stocksim.stock.dto.UpdateStockRequest;
 import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
+import com.stocksim.stock.event.QuoteChangedEvent;
 import com.stocksim.stock.event.StockStatusChangedEvent;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
@@ -137,6 +139,43 @@ class StockServiceImplCacheTest {
         verify(stockInfoMapper).insert(any(StockInfo.class));
         verify(stockQuoteMapper).insert(any(StockQuote.class));
         verify(cacheClient).bloomAdd(CacheKeys.BLOOM_STOCK, "600001");
+    }
+
+    @Test
+    void 修改涨跌停比例发布行情变更事件() {
+        StockInfo info = stock();
+        when(stockInfoMapper.selectOne(any())).thenReturn(info, responseStock(info));
+        when(stockInfoMapper.updateById(any(StockInfo.class))).thenReturn(1);
+        StockQuote quote = new StockQuote();
+        quote.setId(1L);
+        quote.setStockCode(CODE);
+        quote.setPreClosePrice(new BigDecimal("10.00"));
+        quote.setVersion(0);
+        when(stockQuoteMapper.selectOne(any())).thenReturn(quote);
+        when(stockQuoteMapper.updateById(any(StockQuote.class))).thenReturn(1);
+
+        service.updateStock(new UpdateStockRequest(CODE, "浦发银行", 1, 1,
+                new BigDecimal("0.20"), 100, LocalDate.of(2020, 1, 1)));
+
+        ArgumentCaptor<QuoteChangedEvent> event = ArgumentCaptor.forClass(QuoteChangedEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().stockCode()).isEqualTo(CODE);
+        verify(stockQuoteMapper).updateById(any(StockQuote.class));
+    }
+
+    private StockInfo responseStock(StockInfo source) {
+        StockInfo copy = new StockInfo();
+        copy.setId(source.getId());
+        copy.setStockCode(source.getStockCode());
+        copy.setStockName(source.getStockName());
+        copy.setMarket(source.getMarket());
+        copy.setBoardType(source.getBoardType());
+        copy.setIssuePrice(source.getIssuePrice());
+        copy.setPriceLimitRatio(source.getPriceLimitRatio());
+        copy.setLotSize(source.getLotSize());
+        copy.setListDate(source.getListDate());
+        copy.setStatus(source.getStatus());
+        return copy;
     }
 
     @Test

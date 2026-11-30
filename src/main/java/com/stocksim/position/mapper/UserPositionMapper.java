@@ -13,6 +13,15 @@ import java.time.LocalDate;
 @Mapper
 public interface UserPositionMapper extends BaseMapper<UserPosition> {
 
+    /** 下单冻结：可卖=总量-冻结-当日买入（today_buy_date 不早于当前行情日才计 T+1） */
+    @Update("UPDATE user_position SET frozen_qty = frozen_qty + #{qty}, version = version + 1, "
+            + "update_time = NOW(3) WHERE user_id = #{userId} AND stock_code = #{stockCode} AND deleted = 0 "
+            + "AND total_qty - frozen_qty - (CASE WHEN today_buy_qty > 0 "
+            + "AND (today_buy_date IS NULL OR today_buy_date >= #{tradeDate}) THEN today_buy_qty ELSE 0 END) "
+            + ">= #{qty}")
+    int freezeForOrder(@Param("userId") Long userId, @Param("stockCode") String stockCode,
+                       @Param("qty") long qty, @Param("tradeDate") LocalDate tradeDate);
+
     @Select("SELECT * FROM user_position WHERE user_id = #{userId} AND stock_code = #{stockCode} "
             + "AND deleted = 0 FOR UPDATE")
     UserPosition selectByUserStockForUpdate(@Param("userId") Long userId, @Param("stockCode") String stockCode);

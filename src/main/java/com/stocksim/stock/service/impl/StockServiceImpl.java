@@ -13,8 +13,9 @@ import com.stocksim.stock.dto.CreateStockRequest;
 import com.stocksim.stock.dto.StockResponse;
 import com.stocksim.stock.dto.UpdateStockRequest;
 import com.stocksim.stock.entity.StockInfo;
-import com.stocksim.stock.event.StockStatusChangedEvent;
 import com.stocksim.stock.entity.StockQuote;
+import com.stocksim.stock.event.QuoteChangedEvent;
+import com.stocksim.stock.event.StockStatusChangedEvent;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import com.stocksim.stock.service.StockService;
@@ -99,6 +100,7 @@ public class StockServiceImpl implements StockService {
         }
         initQuote(stock);
         cacheClient.bloomAdd(CacheKeys.BLOOM_STOCK, stock.getStockCode());
+        eventPublisher.publishEvent(new QuoteChangedEvent(stock.getStockCode()));
         eventPublisher.publishEvent(new StockStatusChangedEvent(stock.getStockCode(), stock.getStatus()));
         return toResponse(stock);
     }
@@ -126,6 +128,7 @@ public class StockServiceImpl implements StockService {
             recomputeLimitPrices(request.stockCode(), request.priceLimitRatio());
             cacheClient.evictDelayedDouble(CacheKeys.quote(request.stockCode()),
                     cacheProperties.getDelayedDoubleDeleteMs());
+            eventPublisher.publishEvent(new QuoteChangedEvent(request.stockCode()));
         }
         return toResponse(requireStock(request.stockCode()));
     }

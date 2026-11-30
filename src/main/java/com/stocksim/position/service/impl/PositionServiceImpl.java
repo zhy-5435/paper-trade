@@ -82,18 +82,32 @@ public class PositionServiceImpl implements PositionService {
 
     @Override
     @Transactional
-    public void freeze(Long userId, String stockCode, long qty, String flowNo, String bizNo) {
+    public void freeze(Long userId, String stockCode, long qty, LocalDate tradeDate, String flowNo, String bizNo) {
         requirePositiveQty(qty);
-        UserPosition position = requirePosition(userId, stockCode);
-        if (availableQty(position, currentTradeDate(stockCode)) < qty) {
-            throw new BizException(ErrorCode.POSITION_NOT_ENOUGH, "可卖持仓不足");
+        if (tradeDate == null) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "行情交易日缺失");
         }
-        UserPosition update = new UserPosition();
-        update.setId(position.getId());
-        update.setVersion(position.getVersion());
-        update.setFrozenQty(position.getFrozenQty() + qty);
-        casUpdate(update);
-        positionFlowMapper.insert(buildFlow(position, 4, 0L, qty, null, position.getCostAmount(), flowNo, bizNo));
+        if (userPositionMapper.freezeForOrder(userId, stockCode, qty, tradeDate) == 0) {
+            throw freezeFailure(userId, stockCode, qty, tradeDate);
+        }
+        if (positionFlowMapper.insertFreezeFlow(IdWorker.getId(), flowNo, userId, stockCode, qty, bizNo) == 0) {
+            throw new BizException(ErrorCode.SYSTEM_BUSY, "持仓冻结流水写入失败");
+        }
+    }
+
+    /** 条件 UPDATE 0 行才回读最新行归因；T+1 与可卖不足语义与受理前校验一致 */
+    private BizException freezeFailure(Long userId, String stockCode, long qty, LocalDate tradeDate) {
+        UserPosition current = userPositionMapper.selectByUserStockForUpdate(userId, stockCode);
+        if (current == null) {
+            return new BizException(ErrorCode.POSITION_NOT_ENOUGH, "持仓不存在");
+        }
+        if (availableQty(current, tradeDate) < qty) {
+            if (current.getTotalQty() - current.getFrozenQty() >= qty) {
+                return new BizException(ErrorCode.T_PLUS_ONE, "当日买入股份当日不可卖");
+            }
+            return new BizException(ErrorCode.POSITION_NOT_ENOUGH, "可卖持仓不足");
+        }
+        return new BizException(ErrorCode.SYSTEM_BUSY, "持仓冻结失败");
     }
 
     @Override
@@ -222,11 +236,6 @@ public class PositionServiceImpl implements PositionService {
         return new PositionResponse(position.getStockCode(), position.getTotalQty(), position.getFrozenQty(),
                 todayQty, availableQty(position, quoteDate), position.getCostAmount(),
                 position.getAvgCostPrice(), latest, marketValue, floatingPnl, pnlRatio);
-    }
-
-    private LocalDate currentTradeDate(String stockCode) {
-        List<QuoteResponse> quotes = quoteService.batchQuotes(List.of(stockCode));
-        return quotes.isEmpty() ? null : quotes.get(0).tradeDate();
     }
 
     /**

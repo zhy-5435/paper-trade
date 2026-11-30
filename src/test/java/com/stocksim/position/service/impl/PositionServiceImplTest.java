@@ -162,36 +162,31 @@ class PositionServiceImplTest {
     }
 
     @Test
-    void 冻结_总量不变冻结增加() {
-        when(userPositionMapper.selectOne(any())).thenReturn(position(1000, 0, 0, "10000.00", "10.0000"));
-        when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(1);
+    void 冻结_条件更新增加冻结并写流水() {
+        when(userPositionMapper.freezeForOrder(3L, "600000", 200, D1)).thenReturn(1);
+        when(positionFlowMapper.insertFreezeFlow(anyLong(), eq("O1P4"), eq(3L), eq("600000"), eq(200L), eq("O1")))
+                .thenReturn(1);
 
-        positionService.freeze(3L, "600000", 200, "O1P4", "O1");
+        positionService.freeze(3L, "600000", 200, D1, "O1P4", "O1");
 
-        ArgumentCaptor<UserPosition> updateCaptor = ArgumentCaptor.forClass(UserPosition.class);
-        verify(userPositionMapper).updateById(updateCaptor.capture());
-        assertThat(updateCaptor.getValue().getFrozenQty()).isEqualTo(200);
-        assertThat(updateCaptor.getValue().getTotalQty()).isNull();
-
-        ArgumentCaptor<PositionFlow> flowCaptor = ArgumentCaptor.forClass(PositionFlow.class);
-        verify(positionFlowMapper).insert(flowCaptor.capture());
-        PositionFlow flow = flowCaptor.getValue();
-        assertThat(flow.getChangeType()).isEqualTo(4);
-        assertThat(flow.getChangeQty()).isEqualTo(0);
-        assertThat(flow.getChangeFrozen()).isEqualTo(200);
-        assertThat(flow.getFrozenQtyAfter()).isEqualTo(200);
-        assertThat(flow.getCostAfter()).isEqualByComparingTo("10000.00");
+        verify(userPositionMapper).freezeForOrder(3L, "600000", 200, D1);
+        verify(positionFlowMapper).insertFreezeFlow(anyLong(), eq("O1P4"), eq(3L), eq("600000"), eq(200L), eq("O1"));
+        verify(userPositionMapper, never()).updateById(any(UserPosition.class));
+        verify(userPositionMapper, never()).selectOne(any());
     }
 
     @Test
-    void 冻结_T1当日买入不可卖_2003() {
-        when(userPositionMapper.selectOne(any())).thenReturn(position(100, 0, 100, "1000.00", "10.0000"));
+    void 冻结_T1当日买入不可卖_3003() {
+        UserPosition p = position(100, 0, 100, "1000.00", "10.0000");
+        p.setTodayBuyDate(D1);
+        when(userPositionMapper.freezeForOrder(3L, "600000", 1, D1)).thenReturn(0);
+        when(userPositionMapper.selectByUserStockForUpdate(3L, "600000")).thenReturn(p);
 
-        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 1, "O1P4", "O1"))
+        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 1, D1, "O1P4", "O1"))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
-                .isEqualTo(2003);
-        verify(userPositionMapper, never()).updateById(any(UserPosition.class));
+                .isEqualTo(3003);
+        verify(positionFlowMapper, never()).insertFreezeFlow(anyLong(), any(), any(), any(), anyLong(), any());
     }
 
     @Test
@@ -244,24 +239,22 @@ class PositionServiceImplTest {
 
     @Test
     void 日切后昨日买入可卖_T1放行() {
-        UserPosition p = position(1000, 0, 300, "3000.00", "10.0000");
-        p.setTodayBuyDate(D1);
-        when(userPositionMapper.selectOne(any())).thenReturn(p);
-        when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(1);
-        when(quoteService.batchQuotes(any())).thenReturn(List.of(quote("600000", "10.00", D2)));
+        when(userPositionMapper.freezeForOrder(3L, "600000", 300, D2)).thenReturn(1);
+        when(positionFlowMapper.insertFreezeFlow(anyLong(), eq("O2P4"), eq(3L), eq("600000"), eq(300L), eq("O2")))
+                .thenReturn(1);
 
-        positionService.freeze(3L, "600000", 300, "O2P4", "O2");
+        positionService.freeze(3L, "600000", 300, D2, "O2P4", "O2");
 
-        ArgumentCaptor<UserPosition> updateCaptor = ArgumentCaptor.forClass(UserPosition.class);
-        verify(userPositionMapper).updateById(updateCaptor.capture());
-        assertThat(updateCaptor.getValue().getFrozenQty()).isEqualTo(300);
+        verify(userPositionMapper).freezeForOrder(3L, "600000", 300, D2);
     }
 
     @Test
     void 冻结_已冻结部分排除_2003() {
-        when(userPositionMapper.selectOne(any())).thenReturn(position(1000, 800, 0, "10000.00", "10.0000"));
+        when(userPositionMapper.freezeForOrder(3L, "600000", 300, D1)).thenReturn(0);
+        when(userPositionMapper.selectByUserStockForUpdate(3L, "600000"))
+                .thenReturn(position(1000, 800, 0, "10000.00", "10.0000"));
 
-        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 300, "O1P4", "O1"))
+        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 300, D1, "O1P4", "O1"))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(2003);
@@ -314,16 +307,17 @@ class PositionServiceImplTest {
     }
 
     @Test
-    void CAS冲突_单次即抛不重试() {
-        when(userPositionMapper.selectOne(any())).thenReturn(position(1000, 0, 0, "10000.00", "10.0000"));
-        when(userPositionMapper.updateById(any(UserPosition.class))).thenReturn(0);
+    void 冻结流水写入0行_单次即抛5001() {
+        when(userPositionMapper.freezeForOrder(3L, "600000", 200, D1)).thenReturn(1);
+        when(positionFlowMapper.insertFreezeFlow(anyLong(), eq("O1P4"), eq(3L), eq("600000"), eq(200L), eq("O1")))
+                .thenReturn(0);
 
-        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 200, "O1P4", "O1"))
+        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 200, D1, "O1P4", "O1"))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(5001);
-        verify(userPositionMapper, times(1)).updateById(any(UserPosition.class));
-        verify(positionFlowMapper, never()).insert(any(PositionFlow.class));
+        verify(userPositionMapper, never()).updateById(any(UserPosition.class));
+        verify(userPositionMapper, never()).selectByUserStockForUpdate(any(), any());
     }
 
     @Test
@@ -393,7 +387,7 @@ class PositionServiceImplTest {
 
     @Test
     void 非法股数拒绝() {
-        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 0, "O1P4", "O1"))
+        assertThatThrownBy(() -> positionService.freeze(3L, "600000", 0, D1, "O1P4", "O1"))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode().getCode())
                 .isEqualTo(1001);

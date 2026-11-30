@@ -10,6 +10,8 @@ import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.stock.dto.QuoteResponse;
 import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
+import com.stocksim.stock.event.QuoteChangedEvent;
+import com.stocksim.stock.cache.AuthoritativeQuoteCache;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -31,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -46,13 +50,18 @@ class QuoteServiceImplCacheTest {
     private StockQuoteMapper stockQuoteMapper;
     @Mock
     private RedisCacheClient cacheClient;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
+    private AuthoritativeQuoteCache authoritativeCache;
     private QuoteServiceImpl service;
 
     @BeforeEach
     void setUp() {
+        authoritativeCache = new AuthoritativeQuoteCache();
         service = new QuoteServiceImpl(stockInfoMapper, stockQuoteMapper,
-                new QuoteProperties(), new TradeProperties(), cacheClient, new CacheProperties());
+                new QuoteProperties(), new TradeProperties(), cacheClient, new CacheProperties(),
+                authoritativeCache, eventPublisher);
     }
 
     private StockQuote quote() {
@@ -127,14 +136,17 @@ class QuoteServiceImplCacheTest {
     }
 
     @Test
-    void 权威行情直读DB不读写缓存() {
+    void 权威行情miss回源并写本地缓存_命中不再回源() {
         when(stockQuoteMapper.selectOne(any())).thenReturn(quote());
 
-        QuoteResponse result = service.getQuoteAuthoritative(CODE);
+        QuoteResponse first = service.getQuoteAuthoritative(CODE);
+        QuoteResponse second = service.getQuoteAuthoritative(CODE);
 
-        assertThat(result.stockCode()).isEqualTo(CODE);
-        assertThat(result.limitUpPrice()).isEqualByComparingTo("11.00");
-        verifyNoInteractions(cacheClient);
+        assertThat(first.stockCode()).isEqualTo(CODE);
+        assertThat(first.limitUpPrice()).isEqualByComparingTo("11.00");
+        assertThat(second).isSameAs(first);
+        verify(stockQuoteMapper, times(1)).selectOne(any());
+        verifyNoInteractions(cacheClient, eventPublisher);
     }
 
     @Test
@@ -145,10 +157,21 @@ class QuoteServiceImplCacheTest {
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode())
                 .isEqualTo(ErrorCode.PARAM_ERROR);
+        assertThat(authoritativeCache.size()).isZero();
     }
 
     @Test
-    void 刷新成功失效行情缓存() {
+    void 启动装载全量权威行情() {
+        when(stockQuoteMapper.selectList(any())).thenReturn(List.of(quote()));
+
+        int loaded = service.preloadAuthoritativeQuotes();
+
+        assertThat(loaded).isEqualTo(1);
+        assertThat(authoritativeCache.get(CODE)).isNotNull();
+    }
+
+    @Test
+    void 刷新成功失效Redis与本地权威缓存() {
         StockInfo stock = new StockInfo();
         stock.setStockCode(CODE);
         stock.setStatus(1);
@@ -160,5 +183,8 @@ class QuoteServiceImplCacheTest {
 
         assertThat(refreshed).isEqualTo(1);
         verify(cacheClient).delete(CacheKeys.quote(CODE));
+        ArgumentCaptor<QuoteChangedEvent> event = ArgumentCaptor.forClass(QuoteChangedEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().stockCode()).isEqualTo(CODE);
     }
 }

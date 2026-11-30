@@ -107,11 +107,27 @@ public class AccountServiceImpl implements AccountService {
     @Transactional
     public void freeze(Long userId, BigDecimal amount, String flowNo, String bizNo) {
         requirePositive(amount);
-        UserAccount account = requireAccount(userId);
-        if (available(account).compareTo(amount) < 0) {
-            throw new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足");
+        if (userAccountMapper.freezeForOrder(userId, amount) == 0) {
+            throw freezeFailure(userId, amount);
         }
-        applyInternal(account, 3, BigDecimal.ZERO, amount, 1, bizNo, flowNo, "订单冻结");
+        if (fundFlowMapper.insertFreezeFlow(IdWorker.getId(), flowNo, userId, amount, bizNo) == 0) {
+            throw new BizException(ErrorCode.SYSTEM_BUSY, "订单冻结流水写入失败");
+        }
+    }
+
+    /** 条件 UPDATE 0 行才回读最新行归因；可用不足优先于账户冻结，与受理前校验顺序一致 */
+    private BizException freezeFailure(Long userId, BigDecimal amount) {
+        UserAccount current = userAccountMapper.selectByUserIdForUpdate(userId);
+        if (current == null) {
+            return new BizException(ErrorCode.PARAM_ERROR, "账户不存在");
+        }
+        if (available(current).compareTo(amount) < 0) {
+            return new BizException(ErrorCode.BALANCE_NOT_ENOUGH, "可用资金不足");
+        }
+        if (current.getStatus() == null || current.getStatus() != 1) {
+            return new BizException(ErrorCode.ACCOUNT_FROZEN, "账户状态异常");
+        }
+        return new BizException(ErrorCode.SYSTEM_BUSY, "订单冻结失败");
     }
 
     @Override

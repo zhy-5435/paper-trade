@@ -80,7 +80,7 @@ class MqAsyncBookingIntegrationTest {
                 new CreateOrderRequest("it-buy-" + suffix, STOCK, 1, new BigDecimal("10.10"), QTY));
 
         DealRecord deal = awaitBookedDeal(buy.orderNo(), sell.orderNo());
-        assertThat(deal).as("异步成交记账应在 20s 内完成（买卖均 FILLED + B5/S6 落库）").isNotNull();
+        assertThat(deal).as("异步成交记账应在 45s 内完成（买卖均 FILLED + B5/S6 落库）").isNotNull();
         assertThat(deal.getSellerOrderNo()).isEqualTo(sell.orderNo());
         assertThat(deal.getDealQty()).isEqualTo(QTY);
         assertThat(deal.getDealPrice()).isEqualByComparingTo("9.90");
@@ -118,7 +118,8 @@ class MqAsyncBookingIntegrationTest {
     }
 
     private DealRecord awaitBookedDeal(String buyerOrderNo, String sellerOrderNo) throws InterruptedException {
-        for (int i = 0; i < 40; i++) {
+        // 新消费组首轮重平衡 + ORDERLY 队列交接窗口可达 30–40s，等待上限按 45s 留余量
+        for (int i = 0; i < 90; i++) {
             List<DealRecord> deals = dealRecordMapper.selectList(
                     new LambdaQueryWrapper<DealRecord>().eq(DealRecord::getBuyerOrderNo, buyerOrderNo));
             if (deals.size() == 1) {

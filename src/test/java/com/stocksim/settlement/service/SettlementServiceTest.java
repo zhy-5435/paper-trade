@@ -30,6 +30,7 @@ import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
+import com.stocksim.stock.event.QuoteChangedEvent;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -99,6 +101,8 @@ class SettlementServiceTest {
     private DealRecordMapper dealRecordMapper;
     @Mock
     private SettlementBatchMapper batchMapper;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     private InMemoryOrderBook book;
     private SettlementService service;
@@ -118,7 +122,8 @@ class SettlementServiceTest {
         OrderCancelService cancelService = new OrderCancelService(tradeOrderMapper, core,
                 dispatcher, new LocalLockProvider());
         service = new SettlementService(tradeOrderMapper, stockQuoteMapper, stockInfoMapper,
-                userPositionMapper, cacheClient, new LocalLockProvider(), cancelService, batchMapper, dispatcher);
+                userPositionMapper, cacheClient, new LocalLockProvider(), cancelService, batchMapper, dispatcher,
+                eventPublisher);
         lenient().when(transactionTemplate.execute(any())).thenAnswer(inv -> {
             TransactionCallback<?> callback = inv.getArgument(0);
             return callback.doInTransaction(new SimpleTransactionStatus());
@@ -280,6 +285,9 @@ class SettlementServiceTest {
 
         assertThat(result.closeDate()).isEqualTo(D);
         verify(cacheClient).deleteByPattern(CacheKeys.QUOTE_PATTERN);
+        ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue()).isEqualTo(QuoteChangedEvent.all());
     }
 
     @Test
