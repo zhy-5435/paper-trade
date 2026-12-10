@@ -1,14 +1,11 @@
 package com.stocksim.match.service;
 
 import com.stocksim.account.entity.FundFlow;
-import com.stocksim.account.mapper.UserAccountMapper;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.mq.DealBookingFailureHandler;
 import com.stocksim.order.entity.TradeOrder;
-import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.position.entity.PositionFlow;
-import com.stocksim.position.mapper.UserPositionMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -24,10 +21,10 @@ import java.util.List;
  * N2 striped 合并记账：一条统一成交消息在一个外层事务内完成买卖双侧记账。
  * 加锁顺序固定为订单(userId, orderNo) → 账户(userId) → 持仓(userId, stockCode)，全部按 userId 升序，
  * 避免交叉用户并发成交的锁逆序死锁；每侧用 NESTED 保存点隔离，确定性失败只回滚该侧并置待人工，
- * 非确定性异常整体回滚交 MQ 重试。本侧流水已存在或任务已记账/待人工则跳过该侧。
+ * 非确定性异常整体回滚交 MQ 重试。任务已记账/待人工则跳过该侧，一次查询取回双侧任务。
  */
 @Service
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped")
+@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class DealBookingMergedService {
 
     private static final Logger log = LoggerFactory.getLogger(DealBookingMergedService.class);
@@ -35,15 +32,11 @@ public class DealBookingMergedService {
     private final DealBookingService bookingService;
     private final DealBookingTaskService taskService;
     private final DealBookingFailureHandler failureHandler;
-    private final TradeOrderMapper tradeOrderMapper;
-    private final UserAccountMapper userAccountMapper;
-    private final UserPositionMapper userPositionMapper;
     private final TransactionOperations mergedTransaction;
     private final TransactionOperations sideTransaction;
 
     public DealBookingMergedService(DealBookingService bookingService, DealBookingTaskService taskService,
-                                    DealBookingFailureHandler failureHandler, TradeOrderMapper tradeOrderMapper,
-                                    UserAccountMapper userAccountMapper, UserPositionMapper userPositionMapper,
+                                    DealBookingFailureHandler failureHandler,
                                     @Qualifier("dealBookingMergedTransactionTemplate")
                                     TransactionOperations mergedTransaction,
                                     @Qualifier("dealBookingSideTransactionTemplate")
@@ -51,16 +44,14 @@ public class DealBookingMergedService {
         this.bookingService = bookingService;
         this.taskService = taskService;
         this.failureHandler = failureHandler;
-        this.tradeOrderMapper = tradeOrderMapper;
-        this.userAccountMapper = userAccountMapper;
-        this.userPositionMapper = userPositionMapper;
         this.mergedTransaction = mergedTransaction;
         this.sideTransaction = sideTransaction;
     }
 
     public void bookBoth(DealContext ctx) {
-        SideState buy = state(ctx.dealNo(), true);
-        SideState sell = state(ctx.dealNo(), false);
+        List<DealBookingTask> tasks = taskService.findBoth(ctx.dealNo());
+        SideState buy = stateOf(tasks, true);
+        SideState sell = stateOf(tasks, false);
         if (!buy.pending() && !sell.pending()) {
             return;
         }
@@ -88,28 +79,10 @@ public class DealBookingMergedService {
         if (sellPending) {
             pending.add(new Side(false, ctx.sellerUserId(), ctx.sellerOrderNo()));
         }
-        preLock(ctx.stockCode(), pending);
-        if (buyPending) {
-            bookSide(ctx, true);
-        }
-        if (sellPending) {
-            bookSide(ctx, false);
-        }
-    }
-
-    private void preLock(String stockCode, List<Side> pending) {
-        List<Side> orderLockOrder = pending.stream()
-                .sorted(Comparator.comparing(Side::userId).thenComparing(Side::orderNo))
-                .toList();
-        for (Side side : orderLockOrder) {
-            tradeOrderMapper.selectByOrderNoAndUserIdForUpdate(side.orderNo(), side.userId());
-        }
-        List<Long> userIds = pending.stream().map(Side::userId).distinct().sorted().toList();
-        for (Long userId : userIds) {
-            userAccountMapper.selectByUserIdForUpdate(userId);
-        }
-        for (Long userId : userIds) {
-            userPositionMapper.selectByUserStockForUpdate(userId, stockCode);
+        // 直接按 userId 升序逐侧加锁（订单 → 账户 → 持仓），省去预锁 SELECT 且保持全局锁序一致
+        pending.sort(Comparator.comparing(Side::userId).thenComparing(Side::orderNo));
+        for (Side side : pending) {
+            bookSide(ctx, side.buy());
         }
     }
 
@@ -137,19 +110,19 @@ public class DealBookingMergedService {
         }
     }
 
-    private SideState state(String dealNo, boolean buy) {
-        if (bookingService.alreadyBooked(dealNo, buy)) {
-            return SideState.DONE;
-        }
-        DealBookingTask task = taskService.find(dealNo, buy);
-        if (task == null) {
-            return SideState.PENDING;
-        }
-        if (task.getStatus() == DealBookingTask.STATUS_BOOKED) {
-            return SideState.DONE;
-        }
-        if (task.getStatus() == DealBookingTask.STATUS_FAILED) {
-            return SideState.FAILED;
+    /** 任务状态与账务流水同事务提交，任务状态即本侧终态；任务缺失按待记账处理 */
+    private static SideState stateOf(List<DealBookingTask> tasks, boolean buy) {
+        int side = buy ? DealBookingTask.SIDE_BUY : DealBookingTask.SIDE_SELL;
+        for (DealBookingTask task : tasks) {
+            if (task.getSide() == side) {
+                if (task.getStatus() == DealBookingTask.STATUS_BOOKED) {
+                    return SideState.DONE;
+                }
+                if (task.getStatus() == DealBookingTask.STATUS_FAILED) {
+                    return SideState.FAILED;
+                }
+                return SideState.PENDING;
+            }
         }
         return SideState.PENDING;
     }

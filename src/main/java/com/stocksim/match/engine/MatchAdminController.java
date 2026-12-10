@@ -14,7 +14,7 @@ import java.util.Map;
 @Tag(name = "管理端-撮合器")
 @RestController
 @RequestMapping("/api/admin/match")
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped")
+@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class MatchAdminController {
 
     private final StripedDispatcher dispatcher;

@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "stocksim.match")
 public class MatchProperties {
 
-    private String engine = "legacy";
+    private String engine = "striped";
     private int stripes = Math.min(4, Runtime.getRuntime().availableProcessors());
     private int queueCapacity = 10000;
     private long sweeperIntervalMs = 1000;

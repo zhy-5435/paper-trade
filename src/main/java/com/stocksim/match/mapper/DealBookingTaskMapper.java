@@ -25,6 +25,9 @@ public interface DealBookingTaskMapper extends BaseMapper<DealBookingTask> {
     @Select("SELECT * FROM deal_booking_task WHERE status = #{status} ORDER BY create_time LIMIT #{limit}")
     List<DealBookingTask> selectByStatus(@Param("status") int status, @Param("limit") int limit);
 
+    @Select("SELECT * FROM deal_booking_task WHERE deal_no = #{dealNo}")
+    List<DealBookingTask> selectByDealNo(@Param("dealNo") String dealNo);
+
     @Update("UPDATE deal_booking_task SET status = 2 "
             + "WHERE deal_no = #{dealNo} AND side = #{side} AND status <> 2")
     int markBooked(@Param("dealNo") String dealNo, @Param("side") int side);

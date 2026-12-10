@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 import java.util.function.BooleanSupplier;
 
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped")
+@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class JournalDealNotifier {
 
     private static final Logger log = LoggerFactory.getLogger(JournalDealNotifier.class);

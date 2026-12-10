@@ -35,7 +35,6 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isLoggedIn = computed(() => Boolean(session.value?.token))
   const isAdmin = computed(() => session.value?.role === 2)
-  const token = computed(() => session.value?.token ?? '')
   const role = computed(() => session.value?.role ?? 0)
   const username = computed(() => session.value?.username ?? '')
   const displayName = computed(() => session.value?.nickname || session.value?.username || '')
@@ -81,7 +80,6 @@ export const useAuthStore = defineStore('auth', () => {
     session,
     isLoggedIn,
     isAdmin,
-    token,
     role,
     username,
     displayName,

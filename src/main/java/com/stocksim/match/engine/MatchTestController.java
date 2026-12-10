@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "管理端-撮合测试钩子")
 @RestController
 @RequestMapping("/api/admin/match/test")
-@ConditionalOnExpression("'${stocksim.match.engine:legacy}' == 'striped' and '${stocksim.match.test-mode:false}' == 'true'")
+@ConditionalOnExpression("'${stocksim.match.engine:striped}' == 'striped' and '${stocksim.match.test-mode:false}' == 'true'")
 public class MatchTestController {
 
     private final DealJournal journal;

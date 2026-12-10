@@ -3,7 +3,7 @@ package com.stocksim.mq;
 import com.stocksim.common.Result;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "管理端-MQ测试钩子")
 @RestController
 @RequestMapping("/api/admin/mq/test")
-@ConditionalOnProperty(prefix = "stocksim.mq", name = "test-mode", havingValue = "true")
+@ConditionalOnExpression("'${stocksim.mq.test-mode:false}' == 'true' and '${stocksim.deal.notify:mq}' == 'mq'")
 public class MqTestController {
 
     private final MqTestHooks testHooks;

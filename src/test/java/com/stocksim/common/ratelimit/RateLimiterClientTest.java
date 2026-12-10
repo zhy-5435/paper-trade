@@ -10,7 +10,6 @@ import org.redisson.api.RedissonClient;
 import org.redisson.client.RedisException;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)

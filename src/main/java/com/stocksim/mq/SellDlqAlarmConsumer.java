@@ -36,15 +36,20 @@ public class SellDlqAlarmConsumer implements RocketMQListener<String> {
 
     @Override
     public void onMessage(String body) {
+        boolean marked = false;
         try {
             DealBookingMessage message = objectMapper.readValue(body, DealBookingMessage.class);
             if (message.getDealNo() != null) {
-                taskService.markFailed(message.getDealNo(), false, "消费重试耗尽进入死信");
+                marked = taskService.markFailed(message.getDealNo(), false, "消费重试耗尽进入死信");
             }
         } catch (Exception e) {
             log.warn("卖方死信告警解析失败，仅记录日志, body={}", body, e);
         }
-        log.error("[死信告警] 卖方记账重试耗尽进入死信, 已置待人工, 需核查/补记, body={}", body);
+        if (marked) {
+            log.error("[死信告警] 卖方记账重试耗尽进入死信, 已置待人工, 需核查/补记, body={}", body);
+        } else {
+            log.error("[死信告警] 卖方记账重试耗尽进入死信, 未能置待人工, 需人工核查/补记, body={}", body);
+        }
         alertNotifier.send("成交记账死信（卖方）", body);
     }
 }

@@ -53,7 +53,7 @@ public class StockServiceImpl implements StockService {
     @Override
     public PageResult<StockResponse> listStocks(long page, long size) {
         Page<StockInfo> result = stockInfoMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.min(size, 100)),
+                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
                 new LambdaQueryWrapper<StockInfo>().orderByAsc(StockInfo::getStockCode));
         List<StockResponse> records = result.getRecords().stream().map(this::toResponse).toList();
         return PageResult.of(records, result.getTotal(), result.getCurrent(), result.getSize());

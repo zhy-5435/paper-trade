@@ -5,7 +5,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "legacy", matchIfMissing = true)
+@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "legacy")
 public class LegacyDispatcher implements MatchDispatcher {
 
     private final MatchEngine engine;

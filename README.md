@@ -2,8 +2,8 @@
 
 模拟 A 股交易规则的证券交易后端演示系统：全链路虚拟资金 + 模拟行情，不对接真实交易与支付。项目按「单库基础业务 → 中间件接入 → 高性能撮合 → 分片高可用」演进，重点展示金融级数据一致性、内存撮合、异步记账与单机性能优化能力。
 
-> **当前进度（2026-11-30）**：第一轮（单库基础业务）、第二轮（Redis / RocketMQ 中间件）与两轮性能专项（round-perf、round-perf2）均已完成并归档；第三轮（分库分表与主从）、第四轮（完整清算与指标验证）尚未开始。
-> 默认撮合引擎仍为 **legacy**；striped 引擎已实现并通过正确性验收，但**未切换为默认**。受理 1000 TPS 目标未达成，冻结基线为单实例 **≥380 TPS**。详见 [06-开发路线图](docs/design/06-开发路线图.md)。
+> **当前进度（2026-12-09）**：第一轮（单库基础业务）、第二轮（Redis / RocketMQ 中间件）与两轮性能专项（round-perf、round-perf2）均已完成并归档；第三轮（分库分表与主从）、第四轮（完整清算与指标验证）尚未开始。
+> 默认撮合引擎已由 **legacy** 切换为 **striped**（legacy 保留 `--stocksim.match.engine=legacy` 回滚）；受理 1000 TPS 目标未达成，冻结基线为单实例 **≥380 TPS**。详见 [06-开发路线图](docs/design/06-开发路线图.md)。
 
 ## 当前进度
 
@@ -12,7 +12,7 @@
 | 第一轮 round1 | 单库基础业务：用户/资金/持仓/订单/内存撮合/最小日切 | 已完成，A1–A18 通过（2026-11-13） |
 | 第二轮 round2 | Redis 缓存/布隆/锁/限流、RocketMQ 异步记账、用户撤单、操作审计 | 已完成，B1–B16 通过（2026-11-17）；16 项审查问题已全部整改 |
 | 性能专项 round-perf | striped 单写者撮合、DealJournal 组提交、fail-stop 恢复、kill -9 矩阵 | M0–M5 通过；M6 压测冻结线未达成，默认不切换 striped |
-| 性能专项二轮 round-perf2 | 记账去 CAS、双侧合并事务、条带本地锁、权威行情缓存、受理前置查删除、MySQL 容器对比 | N1–N4 通过；冻结 380 TPS / 122.87 成交/s / 98.30 成交/s 三条线 |
+| 性能专项二轮 round-perf2 | 记账去 CAS、双侧合并事务、条带本地锁、权威行情缓存、受理前置查删除、MySQL 容器对比 | N1–N4 通过；冻结 380 TPS / 122.87 成交/s / 98.30 成交/s 三条线；2026-12-09 默认引擎切 striped |
 | 第三轮 round3 | ShardingSphere 分库分表、读写分离、一主一从 | 未开始 |
 | 第四轮 round4 | 日终批量清算、三方对账、JMeter 指标验证 | 未开始 |
 
@@ -116,7 +116,7 @@ MySQL 8 权威存储 + JVM 内存撮合 + Redis 缓存/锁/限流 + RocketMQ 异
 
 > 验收/冒烟建议冻结行情刷新以保证确定性：`mvn spring-boot:run -Dspring-boot.run.arguments=--stocksim.quote.refresh-interval-ms=3600000`。
 > 异步记账为默认模式；如需同步基线对比，可加 `--stocksim.deal.notify=sync`。
-> 体验 striped 引擎：`--stocksim.match.engine=striped`（默认 legacy；条带数 `stocksim.match.stripes=4`）。
+> 默认撮合引擎为 striped（条带数 `stocksim.match.stripes=4`）；legacy 回滚：`--stocksim.match.engine=legacy`。
 
 ## 质量与验收
 

@@ -37,7 +37,7 @@ import java.util.concurrent.locks.Lock;
  * 下单 T1 提交后 AFTER_COMMIT 触发；每笔成交一个 T2，记账成功才扣减盘口、推进 deal_seq。
  */
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "legacy", matchIfMissing = true)
+@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "legacy")
 public class MatchEngine {
 
     private static final Logger log = LoggerFactory.getLogger(MatchEngine.class);

@@ -41,7 +41,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped")
+@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class DealJournal {
 
     private static final Logger log = LoggerFactory.getLogger(DealJournal.class);
@@ -64,8 +64,8 @@ public class DealJournal {
     private volatile boolean accepting;
     private volatile boolean halted;
     private Thread thread;
-    private AckSink ackSink = command -> false;
-    private Consumer<String> haltHandler = reason -> { };
+    private volatile AckSink ackSink = command -> false;
+    private volatile Consumer<String> haltHandler = reason -> { };
 
     public DealJournal(MatchProperties properties, DealRecordMapper dealRecordMapper,
                        DealBookingTaskMapper bookingTaskMapper, TradeOrderMapper tradeOrderMapper,

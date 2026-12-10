@@ -32,7 +32,7 @@ final class StockMatchWorker implements Runnable {
     private final BlockingQueue<MatchCommand> queue;
     private final Map<String, OrderBook> books = new HashMap<>();
     private final Map<String, Integer> stockStatuses = new ConcurrentHashMap<>();
-    private final Map<String, PendingFact> pendingFacts = new HashMap<>();
+    private final Map<String, PendingFact> pendingFacts = new ConcurrentHashMap<>();
     private final Set<String> ownedOrders = new HashSet<>();
     private final AtomicInteger outstanding = new AtomicInteger();
     private final Object lifecycleLock = new Object();
@@ -279,10 +279,6 @@ final class StockMatchWorker implements Runnable {
                     clearState();
                     haltRequested = true;
                     failStopRequested = true;
-                }
-                case MatchCommand.ResumeCmd ignored -> {
-                    haltRequested = false;
-                    failStopRequested = false;
                 }
                 case JournalAckCmd ack -> onJournalAck(ack);
             }

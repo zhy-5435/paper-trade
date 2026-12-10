@@ -242,7 +242,12 @@ public class SettlementService {
                 new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getTradeDate, closeDate));
         int cut = 0;
         for (StockQuote quote : quotes) {
-            if (cutOneQuote(quote.getStockCode(), closeDate, nextDate, ratios.get(quote.getStockCode()))) {
+            BigDecimal ratio = ratios.get(quote.getStockCode());
+            if (ratio == null) {
+                log.warn("行情缺少涨跌停比例，跳过日切: stockCode={}", quote.getStockCode());
+                continue;
+            }
+            if (cutOneQuote(quote.getStockCode(), closeDate, nextDate, ratio)) {
                 cut++;
             }
         }

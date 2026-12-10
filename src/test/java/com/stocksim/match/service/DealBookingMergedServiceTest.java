@@ -1,13 +1,10 @@
 package com.stocksim.match.service;
 
-import com.stocksim.account.mapper.UserAccountMapper;
 import com.stocksim.common.BookingInvariantException;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.mq.DealBookingFailureHandler;
 import com.stocksim.order.entity.TradeOrder;
-import com.stocksim.order.mapper.TradeOrderMapper;
-import com.stocksim.position.mapper.UserPositionMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,12 +17,12 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,12 +50,6 @@ class DealBookingMergedServiceTest {
     @Mock
     private DealBookingFailureHandler failureHandler;
     @Mock
-    private TradeOrderMapper tradeOrderMapper;
-    @Mock
-    private UserAccountMapper userAccountMapper;
-    @Mock
-    private UserPositionMapper userPositionMapper;
-    @Mock
     private TransactionOperations mergedTransaction;
     @Mock
     private TransactionOperations sideTransaction;
@@ -69,54 +60,64 @@ class DealBookingMergedServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new DealBookingMergedService(bookingService, taskService, failureHandler, tradeOrderMapper,
-                userAccountMapper, userPositionMapper, mergedTransaction, sideTransaction);
+        service = new DealBookingMergedService(bookingService, taskService, failureHandler,
+                mergedTransaction, sideTransaction);
         buy = order("B1", 1L);
         sell = order("S1", 2L);
         execute(mergedTransaction);
         execute(sideTransaction);
-        lenient().when(bookingService.alreadyBooked(anyString(), anyBoolean())).thenReturn(false);
-        lenient().when(taskService.find(anyString(), anyBoolean()))
-                .thenAnswer(inv -> task((Boolean) inv.getArgument(1), DealBookingTask.STATUS_PENDING));
+        lenient().when(taskService.findBoth(DEAL)).thenReturn(List.of(
+                task(true, DealBookingTask.STATUS_PENDING), task(false, DealBookingTask.STATUS_PENDING)));
         lenient().when(bookingService.requireOpenOrder("B1", 1L)).thenReturn(buy);
         lenient().when(bookingService.requireOpenOrder("S1", 2L)).thenReturn(sell);
     }
 
     @Test
-    void booksBothSidesAfterOrderingLocksByUserId() {
+    void booksBothSidesInUserIdLockOrder() {
         service.bookBoth(context());
 
-        InOrder inOrder = inOrder(tradeOrderMapper, userAccountMapper, userPositionMapper);
-        inOrder.verify(tradeOrderMapper).selectByOrderNoAndUserIdForUpdate("B1", 1L);
-        inOrder.verify(tradeOrderMapper).selectByOrderNoAndUserIdForUpdate("S1", 2L);
-        inOrder.verify(userAccountMapper).selectByUserIdForUpdate(1L);
-        inOrder.verify(userAccountMapper).selectByUserIdForUpdate(2L);
-        inOrder.verify(userPositionMapper).selectByUserStockForUpdate(1L, STOCK);
-        inOrder.verify(userPositionMapper).selectByUserStockForUpdate(2L, STOCK);
+        InOrder inOrder = inOrder(bookingService);
+        inOrder.verify(bookingService).requireOpenOrder("B1", 1L);
+        inOrder.verify(bookingService).bookBuy(eq(context()), eq(buy), anyList(), anyList());
+        inOrder.verify(bookingService).requireOpenOrder("S1", 2L);
+        inOrder.verify(bookingService).bookSell(eq(context()), eq(sell), anyList(), anyList());
 
-        verify(bookingService).bookBuy(eq(context()), eq(buy), anyList(), anyList());
-        verify(bookingService).bookSell(eq(context()), eq(sell), anyList(), anyList());
         verify(bookingService, times(2)).insertFlows(anyList(), anyList());
         verify(taskService).markBooked(DEAL, true);
         verify(taskService).markBooked(DEAL, false);
     }
 
     @Test
+    void booksSellerFirstWhenSellerUserIdSmaller() {
+        TradeOrder buyerOrder = order("B1", 2L);
+        TradeOrder sellerOrder = order("S1", 1L);
+        when(bookingService.requireOpenOrder("B1", 2L)).thenReturn(buyerOrder);
+        when(bookingService.requireOpenOrder("S1", 1L)).thenReturn(sellerOrder);
+
+        service.bookBoth(new DealContext(DEAL, 1L, STOCK, new BigDecimal("10.00"), 100, "B1", "S1", 2L, 1L));
+
+        InOrder inOrder = inOrder(bookingService);
+        inOrder.verify(bookingService).requireOpenOrder("S1", 1L);
+        inOrder.verify(bookingService).requireOpenOrder("B1", 2L);
+    }
+
+    @Test
     void skipsSideAlreadyMarkedFailed() {
-        when(taskService.find(DEAL, true)).thenReturn(task(true, DealBookingTask.STATUS_FAILED));
+        when(taskService.findBoth(DEAL)).thenReturn(List.of(
+                task(true, DealBookingTask.STATUS_FAILED), task(false, DealBookingTask.STATUS_PENDING)));
 
         service.bookBoth(context());
 
         verify(bookingService, never()).bookBuy(any(), any(), anyList(), anyList());
         verify(bookingService).bookSell(eq(context()), eq(sell), anyList(), anyList());
-        verify(userAccountMapper, never()).selectByUserIdForUpdate(1L);
         verify(taskService, never()).markBooked(DEAL, true);
         verify(taskService).markBooked(DEAL, false);
     }
 
     @Test
-    void skipsSideWhoseFlowAlreadyExists() {
-        when(bookingService.alreadyBooked(DEAL, true)).thenReturn(true);
+    void skipsSideAlreadyBookedByTask() {
+        when(taskService.findBoth(DEAL)).thenReturn(List.of(
+                task(true, DealBookingTask.STATUS_BOOKED), task(false, DealBookingTask.STATUS_PENDING)));
 
         service.bookBoth(context());
 
@@ -127,11 +128,13 @@ class DealBookingMergedServiceTest {
 
     @Test
     void acksWithoutTransactionWhenBothSidesSettled() {
-        when(bookingService.alreadyBooked(anyString(), anyBoolean())).thenReturn(true);
+        when(taskService.findBoth(DEAL)).thenReturn(List.of(
+                task(true, DealBookingTask.STATUS_BOOKED), task(false, DealBookingTask.STATUS_BOOKED)));
 
         service.bookBoth(context());
 
-        verifyNoInteractions(mergedTransaction, tradeOrderMapper, userAccountMapper, userPositionMapper);
+        verifyNoInteractions(mergedTransaction);
+        verify(bookingService, never()).requireOpenOrder(anyString(), any());
     }
 
     @Test

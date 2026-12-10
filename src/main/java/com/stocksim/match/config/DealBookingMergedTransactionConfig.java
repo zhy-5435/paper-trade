@@ -12,7 +12,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 单侧确定性失败只回滚该侧、继续健康侧；非确定性异常整体回滚由 MQ 重试。
  */
 @Configuration
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped")
+@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class DealBookingMergedTransactionConfig {
 
     @Bean

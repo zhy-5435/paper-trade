@@ -101,6 +101,11 @@ public class DealBookingTaskService {
         return task != null && task.getStatus() == DealBookingTask.STATUS_FAILED;
     }
 
+    /** 合并记账一次取回双侧任务，替代逐侧 COUNT 流水 + 查任务 */
+    public List<DealBookingTask> findBoth(String dealNo) {
+        return taskMapper.selectByDealNo(dealNo);
+    }
+
     public DealBookingTask find(String dealNo, boolean buy) {
         return taskMapper.selectOne(new LambdaQueryWrapper<DealBookingTask>()
                 .eq(DealBookingTask::getDealNo, dealNo)

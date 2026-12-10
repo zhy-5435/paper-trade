@@ -155,14 +155,15 @@ public class DealBookingService {
         BigDecimal sellFee = feeDelta(sell, qty == remainBefore
                 ? feeCalculator.sellFee(cumAmount)
                 : feeCalculator.proportionalCommission(cumAmount).add(feeCalculator.stampTax(cumAmount)));
-        positionService.reduceOnSell(ctx.sellerUserId(), ctx.stockCode(), qty, ctx.dealPrice(),
-                BizNoGenerator.sellPosition(ctx.dealNo()), ctx.dealNo(), positionFlows);
+        // 统一按 账户 → 持仓 顺序加锁，与买方一致，避免同用户买卖并发时锁序反转
         accountService.credit(ctx.sellerUserId(), amount,
                 BizNoGenerator.sellDealFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
         if (sellFee.signum() > 0) {
             accountService.fee(ctx.sellerUserId(), sellFee,
                     BizNoGenerator.sellFeeFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
         }
+        positionService.reduceOnSell(ctx.sellerUserId(), ctx.stockCode(), qty, ctx.dealPrice(),
+                BizNoGenerator.sellPosition(ctx.dealNo()), ctx.dealNo(), positionFlows);
         transitOrder(sell, qty, amount, sellFee, BigDecimal.ZERO, false);
         accumulateDaily(sell, qty, amount, sellFee);
     }

@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
  * SELL 使用普通顺序消息（M1），BUY 仍为事务消息。
  */
 @Component
-@ConditionalOnExpression("'${stocksim.match.engine:legacy}' == 'legacy' and '${stocksim.deal.notify:mq}' == 'mq'")
+@ConditionalOnExpression("'${stocksim.match.engine:striped}' == 'legacy' and '${stocksim.deal.notify:mq}' == 'mq'")
 public class MqDealNotify implements DealNotify {
 
     private static final Logger log = LoggerFactory.getLogger(MqDealNotify.class);

@@ -197,7 +197,7 @@ public class OrderServiceImpl implements OrderService {
     public PageResult<OrderResponse> listOrders(Long userId, long page, long size, Integer status,
                                                 LocalDateTime startTime, LocalDateTime endTime) {
         Page<TradeOrder> result = tradeOrderMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.min(size, 100)),
+                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
                 new LambdaQueryWrapper<TradeOrder>()
                         .eq(TradeOrder::getUserId, userId)
                         .eq(status != null, TradeOrder::getStatus, status)
@@ -249,20 +249,39 @@ public class OrderServiceImpl implements OrderService {
         int updated = buy
                 ? tradeOrderMapper.bookBuy(current.getOrderNo(), current.getUserId(), qty, amount, fee, unfreeze)
                 : tradeOrderMapper.bookSell(current.getOrderNo(), current.getUserId(), qty, amount, fee);
-        TradeOrder after = tradeOrderMapper.selectByOrderNoAndUserIdForUpdate(current.getOrderNo(), current.getUserId());
-        if (updated == 0 || after == null) {
+        if (updated == 0) {
             throw orderBookingFailure(current, "订单记账失败：终态、超撮或冻结不足");
         }
-        if (current.getStatus() != after.getStatus()) {
-            OrderStateMachine.assertTransit(current.getStatus(), after.getStatus());
+        long newMatchedQty = current.getMatchedQty() + qty;
+        int fromStatus = current.getStatus();
+        int toStatus = newMatchedQty == current.getEntrustQty()
+                ? OrderStateMachine.FILLED : OrderStateMachine.PARTIAL_FILLED;
+        if (fromStatus != toStatus) {
+            OrderStateMachine.assertTransit(fromStatus, toStatus);
         }
         OrderStatusLog statusLog = new OrderStatusLog();
         statusLog.setOrderNo(current.getOrderNo());
-        statusLog.setFromStatus(current.getStatus());
-        statusLog.setToStatus(after.getStatus());
+        statusLog.setFromStatus(fromStatus);
+        statusLog.setToStatus(toStatus);
         statusLog.setChangeType(1);
         orderStatusLogMapper.insert(statusLog);
-        return after;
+        applyBookedState(current, qty, amount, fee, unfreeze, buy, toStatus, newMatchedQty);
+        return current;
+    }
+
+    /** 条件更新成功后按同一算式回写内存态，省去再次 SELECT 当前读 */
+    private static void applyBookedState(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee,
+                                         BigDecimal unfreeze, boolean buy, int status, long matchedQty) {
+        order.setStatus(status);
+        order.setMatchedQty(matchedQty);
+        order.setMatchedAmount(order.getMatchedAmount().add(amount));
+        order.setFeeAmount(order.getFeeAmount().add(fee));
+        if (buy) {
+            order.setFrozenAmount(order.getFrozenAmount().subtract(unfreeze));
+        } else {
+            order.setFrozenQty(order.getFrozenQty() - qty);
+        }
+        order.setVersion(order.getVersion() + 1);
     }
 
     private BookingInvariantException orderBookingFailure(TradeOrder current, String reason) {

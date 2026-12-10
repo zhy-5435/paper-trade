@@ -93,7 +93,7 @@ public class AccountServiceImpl implements AccountService {
     @Override
     public PageResult<FlowResponse> listFlows(Long userId, long page, long size, Integer flowType) {
         Page<FundFlow> result = fundFlowMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.min(size, 100)),
+                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
                 new LambdaQueryWrapper<FundFlow>()
                         .eq(FundFlow::getUserId, userId)
                         .eq(flowType != null, FundFlow::getFlowType, flowType)

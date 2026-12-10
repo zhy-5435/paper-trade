@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
  * 逐侧幂等（流水存在/任务已记账跳过，待人工跳过），双侧完成直接 ACK；legacy BUY/SELL 消费者保持不变。
  */
 @Component
-@ConditionalOnExpression("'${stocksim.match.engine:legacy}' == 'striped' and '${stocksim.deal.notify:mq}' == 'mq'")
+@ConditionalOnExpression("'${stocksim.match.engine:striped}' == 'striped' and '${stocksim.deal.notify:mq}' == 'mq'")
 @RocketMQMessageListener(
         topic = "${stocksim.mq.topic}",
         consumerGroup = "${stocksim.mq.deal-consumer-group:stocksim-deal-consumer}",
@@ -72,6 +72,8 @@ public class DealBookingConsumer implements RocketMQListener<DealBookingMessage>
     @Override
     public void prepareStart(DefaultMQPushConsumer consumer) {
         consumer.setMaxReconsumeTimes(mqProperties.getMaxReconsumeTimes());
+        consumer.setConsumeThreadMin(mqProperties.getDealConsumeThreadMin());
+        consumer.setConsumeThreadMax(mqProperties.getDealConsumeThreadMax());
         if (mqProperties.isTestMode()) {
             consumer.setSuspendCurrentQueueTimeMillis(3000);
         }

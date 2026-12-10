@@ -21,8 +21,8 @@ public class AuditAspect {
         this.auditService = auditService;
     }
 
-    @AfterReturning(pointcut = "@annotation(operationAudit)", returning = "result")
-    public void afterReturning(JoinPoint joinPoint, OperationAudit operationAudit, Object result) {
+    @AfterReturning(pointcut = "@annotation(operationAudit)")
+    public void afterReturning(JoinPoint joinPoint, OperationAudit operationAudit) {
         Object[] args = joinPoint.getArgs();
         auditService.record(operationAudit.type(), operationAudit.targetType(), extractTargetId(args), args);
     }

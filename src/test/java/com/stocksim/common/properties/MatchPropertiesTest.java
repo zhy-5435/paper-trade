@@ -15,7 +15,7 @@ class MatchPropertiesTest {
     void bindsPerformanceRoundDefaults() {
         MatchProperties properties = bind(Map.of());
 
-        assertThat(properties.getEngine()).isEqualTo("legacy");
+        assertThat(properties.getEngine()).isEqualTo("striped");
         assertThat(properties.getStripes()).isBetween(1, 4);
         assertThat(properties.getQueueCapacity()).isEqualTo(10000);
         assertThat(properties.getJournal().getBatchSize()).isEqualTo(64);

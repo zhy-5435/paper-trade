@@ -63,7 +63,7 @@ public class PositionServiceImpl implements PositionService {
     @Override
     public PageResult<PositionFlowResponse> listFlows(Long userId, long page, long size, String stockCode) {
         Page<PositionFlow> result = positionFlowMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.min(size, 100)),
+                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
                 new LambdaQueryWrapper<PositionFlow>()
                         .eq(PositionFlow::getUserId, userId)
                         .eq(stockCode != null && !stockCode.isBlank(), PositionFlow::getStockCode, stockCode)

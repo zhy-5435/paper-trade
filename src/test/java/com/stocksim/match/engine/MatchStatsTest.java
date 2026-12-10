@@ -31,16 +31,16 @@ class MatchStatsTest {
         stats.recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
         stats.recordBookingCommitted("D1", DealBookingTask.SIDE_SELL);
 
-        assertThat(registry.get("match.accept.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
-        assertThat(registry.get("match.accept.pure.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
-        assertThat(registry.get("match.accept.validate.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
-        assertThat(registry.get("match.accept.account.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
-        assertThat(registry.get("match.accept.dispatch.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
-        assertThat(registry.get("match.loop.latency").tags("mode", "legacy").timer().count()).isEqualTo(1);
-        assertThat(registry.get("deal.fact.commit.latency").tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
-        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "buy").timer().count()).isEqualTo(1);
-        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "sell").timer().count()).isEqualTo(1);
-        assertThat(registry.get("match.accept.latency").tags("mode", "legacy", "outcome", "success")
+        assertThat(registry.get("match.accept.latency").tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.pure.latency").tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.validate.latency").tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.account.latency").tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.dispatch.latency").tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.loop.latency").tags("mode", "striped").timer().count()).isEqualTo(1);
+        assertThat(registry.get("deal.fact.commit.latency").tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(registry.get("booking.lag").tags("mode", "striped", "side", "buy").timer().count()).isEqualTo(1);
+        assertThat(registry.get("booking.lag").tags("mode", "striped", "side", "sell").timer().count()).isEqualTo(1);
+        assertThat(registry.get("match.accept.latency").tags("mode", "striped", "outcome", "success")
                 .timer().takeSnapshot().percentileValues()).hasSize(3);
         assertThat(registry.get("match.pending.bookings").gauge().value()).isZero();
     }
@@ -53,10 +53,10 @@ class MatchStatsTest {
         stats.recordFactCommit("D1", stats.startFactCommit(), "duplicate");
         stats.recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
 
-        assertThat(registry.get("deal.fact.commit.latency").tags("mode", "legacy", "outcome", "duplicate").timer().count()).isEqualTo(1);
+        assertThat(registry.get("deal.fact.commit.latency").tags("mode", "striped", "outcome", "duplicate").timer().count()).isEqualTo(1);
         assertThat(registry.get("match.pending.bookings").gauge().value()).isZero();
-        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "buy").timer().count()).isZero();
-        assertThat(registry.get("booking.lag").tags("mode", "legacy", "side", "sell").timer().count()).isZero();
+        assertThat(registry.get("booking.lag").tags("mode", "striped", "side", "buy").timer().count()).isZero();
+        assertThat(registry.get("booking.lag").tags("mode", "striped", "side", "sell").timer().count()).isZero();
     }
 
     @Test

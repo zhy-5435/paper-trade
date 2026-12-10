@@ -1,6 +1,5 @@
 package com.stocksim.order.service.impl;
 
-import com.stocksim.account.dto.AccountResponse;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.BizException;
 import com.stocksim.common.BizNoGenerator;
@@ -31,9 +30,9 @@ import java.util.concurrent.locks.Lock;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
 
 @ExtendWith(MockitoExtension.class)
 class OrderServiceLockTest {

@@ -23,7 +23,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @RocketMQTransactionListener
-@ConditionalOnExpression("'${stocksim.match.engine:legacy}' == 'legacy' and '${stocksim.deal.notify:mq}' == 'mq'")
+@ConditionalOnExpression("'${stocksim.match.engine:striped}' == 'legacy' and '${stocksim.deal.notify:mq}' == 'mq'")
 public class DealTransactionListener implements RocketMQLocalTransactionListener {
 
     private static final Logger log = LoggerFactory.getLogger(DealTransactionListener.class);

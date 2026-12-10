@@ -25,7 +25,7 @@ class AuditAspectTest {
         when(joinPoint.getArgs()).thenReturn(args);
         when(operationAudit.type()).thenReturn(OperationType.STOCK_MAINTAIN);
         when(operationAudit.targetType()).thenReturn("stock");
-        new AuditAspect(auditService).afterReturning(joinPoint, operationAudit, "result");
+        new AuditAspect(auditService).afterReturning(joinPoint, operationAudit);
         verify(auditService).record(OperationType.STOCK_MAINTAIN, "stock", "600000", args);
     }
 
@@ -35,7 +35,7 @@ class AuditAspectTest {
         when(joinPoint.getArgs()).thenReturn(args);
         when(operationAudit.type()).thenReturn(OperationType.OTHER);
         when(operationAudit.targetType()).thenReturn("settlement");
-        new AuditAspect(auditService).afterReturning(joinPoint, operationAudit, "result");
+        new AuditAspect(auditService).afterReturning(joinPoint, operationAudit);
         verify(auditService).record(OperationType.OTHER, "settlement", null, args);
     }
 }

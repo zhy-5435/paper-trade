@@ -23,7 +23,7 @@ public class DealServiceImpl implements DealService {
     @Override
     public PageResult<DealResponse> listDeals(Long userId, long page, long size, String stockCode) {
         Page<DealRecord> result = dealRecordMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.min(size, 100)),
+                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
                 new LambdaQueryWrapper<DealRecord>()
                         .and(w -> w.eq(DealRecord::getBuyerUserId, userId)
                                 .or().eq(DealRecord::getSellerUserId, userId))

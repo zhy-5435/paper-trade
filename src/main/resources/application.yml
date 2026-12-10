@@ -12,11 +12,11 @@ spring:
     import: optional:file:./application-local.yml
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/stock_sim?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://localhost:3306/stock_sim?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&useLocalSessionState=true&elideSetAutoCommits=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048
     username: root
     password: ${MYSQL_PASSWORD:}
     hikari:
-      maximum-pool-size: 30
+      maximum-pool-size: 40
       minimum-idle: 10
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss.SSS
@@ -104,7 +104,7 @@ stocksim:
     # 成交回报实现切换：sync|mq（Q11）。M4 起默认 mq；切回 sync 走第一轮同步基线
     notify: mq
   match:
-    engine: legacy
+    engine: striped
     stripes: 4
     queue-capacity: 10000
     sweeper-interval-ms: 1000
@@ -136,6 +136,8 @@ stocksim:
     buy-consumer-group: stocksim-buy-consumer
     sell-consumer-group: stocksim-sell-consumer
     max-reconsume-times: 5
+    deal-consume-thread-min: 16
+    deal-consume-thread-max: 32
     compensate-interval-ms: 5000
     # 补偿以 deal_booking_task 为驱动，扫所有待记账任务；单轮扫描/回填上限
     compensate-batch-size: 200

@@ -14,7 +14,7 @@ import java.util.List;
 public interface ReconcileQueryMapper {
 
     /** 活跃用户按 user_id 游标分页，单轮核对 batch 个，多轮轮转覆盖全量 */
-    @Select("SELECT user_id FROM user_account WHERE status <> 2 AND user_id > #{cursor} "
+    @Select("SELECT user_id FROM user_account WHERE status <> 2 AND deleted = 0 AND user_id > #{cursor} "
             + "ORDER BY user_id LIMIT #{limit}")
     List<Long> selectActiveUserIds(@Param("cursor") long cursor, @Param("limit") int limit);
 

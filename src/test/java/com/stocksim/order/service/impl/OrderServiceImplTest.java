@@ -54,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockStatic;
@@ -228,7 +229,7 @@ class OrderServiceImplTest {
                 @Override
                 public void afterCommit() {
                     pureRecordedBeforeListener.set(registry.get("match.accept.pure.latency")
-                            .tags("mode", "legacy", "outcome", "success").timer().count() > 0);
+                            .tags("mode", "striped", "outcome", "success").timer().count() > 0);
                 }
             });
             try {
@@ -249,11 +250,11 @@ class OrderServiceImplTest {
 
         assertThat(pureRecordedBeforeListener).isTrue();
         assertThat(registry.get("match.accept.validate.latency")
-                .tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+                .tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
         assertThat(registry.get("match.accept.account.latency")
-                .tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+                .tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
         assertThat(registry.get("match.accept.pure.latency")
-                .tags("mode", "legacy", "outcome", "success").timer().count()).isEqualTo(1);
+                .tags("mode", "striped", "outcome", "success").timer().count()).isEqualTo(1);
     }
 
     @Test
@@ -555,40 +556,37 @@ class OrderServiceImplTest {
     }
 
     @Test
-    void bookTransit更新后当前读判定终态并写日志() {
+    void bookTransit按更新结果推导终态并写日志() {
         TradeOrder current = existingOrder();
-        TradeOrder after = existingOrder();
-        after.setMatchedQty(100L);
-        after.setMatchedAmount(new BigDecimal("1000.00"));
-        after.setFeeAmount(new BigDecimal("5.00"));
-        after.setFrozenAmount(BigDecimal.ZERO);
-        after.setStatus(3);
         when(tradeOrderMapper.bookBuy("O999", 2L, 100L, new BigDecimal("1000.00"),
                 new BigDecimal("5.00"), new BigDecimal("1005.00"))).thenReturn(1);
-        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("O999", 2L)).thenReturn(after);
 
         TradeOrder result = orderService.bookTransit(current, 100L, new BigDecimal("1000.00"),
                 new BigDecimal("5.00"), new BigDecimal("1005.00"), true);
 
-        assertThat(result).isSameAs(after);
+        assertThat(result).isSameAs(current);
+        assertThat(result.getStatus()).isEqualTo(3);
+        assertThat(result.getMatchedQty()).isEqualTo(100L);
+        assertThat(result.getFrozenAmount()).isEqualByComparingTo(BigDecimal.ZERO);
         ArgumentCaptor<OrderStatusLog> captor = ArgumentCaptor.forClass(OrderStatusLog.class);
         verify(orderStatusLogMapper).insert(captor.capture());
         assertThat(captor.getValue().getFromStatus()).isEqualTo(1);
         assertThat(captor.getValue().getToStatus()).isEqualTo(3);
         assertThat(captor.getValue().getChangeType()).isEqualTo(1);
+        verify(tradeOrderMapper, never()).selectByOrderNoAndUserIdForUpdate(anyString(), anyLong());
     }
 
     @Test
     void bookTransit条件更新0行_5001且不写日志() {
         TradeOrder current = existingOrder();
         when(tradeOrderMapper.bookSell("O999", 2L, 200L, new BigDecimal("2000.00"), BigDecimal.ZERO)).thenReturn(0);
-        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("O999", 2L)).thenReturn(current);
 
         assertThatThrownBy(() -> orderService.bookTransit(current, 200L, new BigDecimal("2000.00"),
                 BigDecimal.ZERO, BigDecimal.ZERO, false))
                 .isInstanceOfSatisfying(BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
         verify(orderStatusLogMapper, never()).insert(any(OrderStatusLog.class));
+        verify(tradeOrderMapper, never()).selectByOrderNoAndUserIdForUpdate(anyString(), anyLong());
     }
 
     @Test

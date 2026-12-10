@@ -38,9 +38,12 @@ public class MatchStats {
             "booking.processing.latency",
             "booking.retry.backoff");
 
+    private static final long PENDING_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
+
     private final MeterRegistry registry;
     private final String mode;
     private final ConcurrentHashMap<String, CommitStamp> pendingBookings = new ConcurrentHashMap<>();
+    private final AtomicLong pendingRegistrations = new AtomicLong();
     private final ThreadLocal<Map<Integer, BookingAttempt>> currentAttempts =
             ThreadLocal.withInitial(HashMap::new);
     private final AtomicInteger lastJournalBatchSize = new AtomicInteger();
@@ -71,7 +74,6 @@ public class MatchStats {
         timer("match.accept.dispatch.latency", "提交后派发撮合耗时");
         timer("match.loop.latency", "撮合循环耗时");
         timer("deal.fact.commit.latency", "成交事实本地事务提交耗时");
-        timer("booking.lag", "事实提交到单侧记账完成延迟");
         timer("booking.lag", "事实提交到单侧记账完成延迟", "side", "buy");
         timer("booking.lag", "事实提交到单侧记账完成延迟", "side", "sell");
         timer("booking.delivery.latency", "消息投递提交耗时", "side", "buy");
@@ -166,6 +168,11 @@ public class MatchStats {
     }
 
     private void registerPendingFact(String dealNo) {
+        // 单侧转人工/失败的成交不会走到双侧完成移除，定期淘汰超时条目避免 Gauge 无界增长
+        if ((pendingRegistrations.incrementAndGet() & 0xFFF) == 0) {
+            long cutoff = System.nanoTime() - PENDING_TTL_NANOS;
+            pendingBookings.entrySet().removeIf(entry -> entry.getValue().committedAt < cutoff);
+        }
         pendingBookings.putIfAbsent(dealNo, new CommitStamp(dealNo));
     }
 

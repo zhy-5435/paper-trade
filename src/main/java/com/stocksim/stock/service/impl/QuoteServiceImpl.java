@@ -139,8 +139,12 @@ public class QuoteServiceImpl implements QuoteService {
                 new LambdaQueryWrapper<StockInfo>().eq(StockInfo::getStatus, 1));
         int refreshed = 0;
         for (StockInfo stock : listed) {
-            if (refreshOne(stock.getStockCode())) {
-                refreshed++;
+            try {
+                if (refreshOne(stock.getStockCode())) {
+                    refreshed++;
+                }
+            } catch (RuntimeException e) {
+                log.warn("行情刷新失败，跳过该股: stockCode={}", stock.getStockCode(), e);
             }
         }
         return refreshed;

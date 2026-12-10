@@ -13,7 +13,8 @@ public class MqProperties {
     private String sellConsumerGroup = "stocksim-sell-consumer";
     private String dealConsumerGroup = "stocksim-deal-consumer";
     private int maxReconsumeTimes = 5;
-    private long compensateIntervalMs = 60000;
+    private int dealConsumeThreadMin = 16;
+    private int dealConsumeThreadMax = 32;
     private int compensateBatchSize = 200;
     private boolean testMode = false;
 
@@ -81,12 +82,20 @@ public class MqProperties {
         this.maxReconsumeTimes = maxReconsumeTimes;
     }
 
-    public long getCompensateIntervalMs() {
-        return compensateIntervalMs;
+    public int getDealConsumeThreadMin() {
+        return dealConsumeThreadMin;
     }
 
-    public void setCompensateIntervalMs(long compensateIntervalMs) {
-        this.compensateIntervalMs = compensateIntervalMs;
+    public void setDealConsumeThreadMin(int dealConsumeThreadMin) {
+        this.dealConsumeThreadMin = dealConsumeThreadMin;
+    }
+
+    public int getDealConsumeThreadMax() {
+        return dealConsumeThreadMax;
+    }
+
+    public void setDealConsumeThreadMax(int dealConsumeThreadMax) {
+        this.dealConsumeThreadMax = dealConsumeThreadMax;
     }
 
     public int getCompensateBatchSize() {

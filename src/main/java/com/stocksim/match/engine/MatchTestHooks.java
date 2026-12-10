@@ -22,10 +22,6 @@ public class MatchTestHooks {
     private final AtomicInteger workerPauses = new AtomicInteger();
     private final AtomicInteger ackPauses = new AtomicInteger();
 
-    public boolean isEnabled() {
-        return true;
-    }
-
     public boolean isJournalPaused() {
         return journalPaused.get();
     }

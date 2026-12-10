@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(properties = {
         "stocksim.deal.notify=mq",
+        "stocksim.match.engine=legacy",
         "stocksim.quote.refresh-interval-ms=3600000",
         "stocksim.mq.test-mode=false"
 })

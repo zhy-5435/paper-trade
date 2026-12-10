@@ -46,6 +46,7 @@ class DealCompensateTaskTest {
     @BeforeEach
     void setUp() {
         matchProperties = new MatchProperties();
+        matchProperties.setEngine("legacy");
         task = new DealCompensateTask(dealRecordMapper, bookingService, taskService, producer, new MqProperties(),
                 matchProperties);
     }

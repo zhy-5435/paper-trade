@@ -48,6 +48,7 @@ const orderQty = ref<number | null>(null)
 
 let requestKey = ''
 let mounted = true
+const detailTimers = new Set<number>()
 const notifiedOrders = new Set<string>()
 
 const stockMap = computed<Record<string, Stock>>(() =>
@@ -232,7 +233,8 @@ function validateOrder(): boolean {
 
 function scheduleDetailRefresh(orderNo: string): void {
   for (const delay of [600, 1600, 3200]) {
-    window.setTimeout(async () => {
+    const timer = window.setTimeout(async () => {
+      detailTimers.delete(timer)
       if (!mounted) return
       try {
         const detail = await orderApi.getOrder(orderNo, { silent: true })
@@ -250,6 +252,7 @@ function scheduleDetailRefresh(orderNo: string): void {
         // 静默回查，下一次轮询兜底
       }
     }, delay)
+    detailTimers.add(timer)
   }
 }
 
@@ -323,6 +326,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false
+  detailTimers.forEach((timer) => window.clearTimeout(timer))
+  detailTimers.clear()
 })
 
 usePolling(() => loadQuotes(true), { interval: 3000, delay: 3000 })

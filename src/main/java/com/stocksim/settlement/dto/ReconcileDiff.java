@@ -1,6 +1,5 @@
 package com.stocksim.settlement.dto;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 
 /** reconcile_diff 写入行（03§四.12）；expect/actual 可读文本，人工处理时对照 */

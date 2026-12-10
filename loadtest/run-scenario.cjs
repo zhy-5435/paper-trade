@@ -22,7 +22,7 @@ const label = process.env.RUN_LABEL || scenario;
 if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('RUN_LABEL contains unsupported characters');
 const purpose = process.env.PURPOSE || (scenario === 'S4' ? 'mixed' : 'acceptance');
 const jmeter = path.resolve(jmeterArg || process.env.JMETER_HOME || 'target/tools/apache-jmeter-5.6.3');
-const matchMode = process.env.MATCH_MODE || 'legacy';
+const matchMode = process.env.MATCH_MODE || 'striped';
 const loadedCapacity = Number(process.env.CLOADED || 0);
 const targetDealRate = Number(process.env.S2_TARGET_DEAL_RATE || (loadedCapacity > 0 ? loadedCapacity * 0.8 : 0));
 if (!Number.isFinite(loadedCapacity) || loadedCapacity < 0 || !Number.isFinite(targetDealRate) || targetDealRate < 0) {

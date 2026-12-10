@@ -200,7 +200,9 @@ public class ReconcileService {
         diff.setBizNo(bizNo);
         diff.setExpectValue(expect);
         diff.setActualValue(actual);
-        return diffMapper.upsert(diff);
+        // upsert 影响行数在 MySQL 中为 1/2/0，不能直接当差异条数；一条记录即一处差异
+        diffMapper.upsert(diff);
+        return 1;
     }
 
     private static boolean neq(BigDecimal left, BigDecimal right) {

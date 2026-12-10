@@ -36,7 +36,7 @@ watch(
   () => props.modelValue,
   (open) => {
     visible.value = open
-    if (open) void load()
+    if (open) void load().catch(() => undefined)
   },
 )
 
