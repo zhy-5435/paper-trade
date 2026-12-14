@@ -17,6 +17,8 @@ import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.engine.OrderSnapshot;
 import com.stocksim.order.dto.BatchOrderResult;
+import com.stocksim.order.dto.CoalescedOrderRequest;
+import com.stocksim.order.dto.CoalescedOrderResult;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.OrderStatusLog;
@@ -45,7 +47,9 @@ import org.springframework.transaction.TransactionStatus;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -187,8 +191,116 @@ public class OrderServiceImpl implements OrderService {
         return results;
     }
 
-    private Lock tryAccountLock(Long userId) {
-        Lock lock = lockProvider.accountLock(userId);
+    /**
+     * H2 跨用户组批：账户锁按 userId 升序获取（与单笔/批量/撤单的全局一致加锁序兼容），
+     * 整批一次 COMMIT，逐单保存点；成功单的受理指标在 AFTER_COMMIT 结算，与单笔 pure 口径一致。
+     */
+    @Override
+    public List<CoalescedOrderResult> createCoalesced(List<CoalescedOrderRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return List.of();
+        }
+        if (tradeProperties.isSessionCheckEnabled()
+                && !TradingSession.inSession(LocalDateTime.now(TradeCalendar.ZONE))) {
+            throw new BizException(ErrorCode.NOT_TRADING_SESSION, "非交易时段");
+        }
+        List<Long> userIds = requests.stream().map(CoalescedOrderRequest::userId).distinct().sorted().toList();
+        Deque<Lock> locks = new ArrayDeque<>();
+        try {
+            for (Long userId : userIds) {
+                locks.push(tryAccountLock(userId));
+            }
+            List<CoalescedOrderResult> results = transactionTemplate.execute(
+                    status -> doCreateCoalesced(requests, status));
+            return results == null ? List.of() : results;
+        } finally {
+            while (!locks.isEmpty()) {
+                locks.pop().unlock();
+            }
+        }
+    }
+
+    private List<CoalescedOrderResult> doCreateCoalesced(List<CoalescedOrderRequest> requests,
+                                                        TransactionStatus status) {
+        List<CoalescedOrderResult> results = new ArrayList<>(requests.size());
+        for (CoalescedOrderRequest entry : requests) {
+            Long userId = entry.userId();
+            CreateOrderRequest request = entry.request();
+            Timer.Sample accept = stats.startAccept();
+            Timer.Sample pure = stats.startAcceptPure();
+            Timer.Sample account = stats.startAcceptAccount();
+            AtomicBoolean settled = new AtomicBoolean();
+            Object savepoint = status.createSavepoint();
+            try {
+                PreparedOrder prepared = validateCoalesced(userId, request);
+                OrderResponse response = doCreateOrder(userId, request, prepared.quote(), prepared.freezeAmount());
+                status.releaseSavepoint(savepoint);
+                settleCoalescedAtCommit(pure, account, accept, settled);
+                results.add(CoalescedOrderResult.accepted(request.requestId(), response));
+            } catch (DuplicateKeyException e) {
+                status.rollbackToSavepoint(savepoint);
+                status.releaseSavepoint(savepoint);
+                TradeOrder existing = tradeOrderMapper.selectByRequestIdForUpdate(userId, request.requestId());
+                if (existing != null) {
+                    settleCoalescedAtCommit(pure, account, accept, settled);
+                    results.add(CoalescedOrderResult.accepted(request.requestId(), toResponse(existing)));
+                } else {
+                    settleCoalesced(pure, account, accept, settled, false);
+                    results.add(CoalescedOrderResult.rejected(request.requestId(),
+                            new BizException(ErrorCode.SYSTEM_BUSY, "幂等订单丢失")));
+                }
+            } catch (BizException e) {
+                status.rollbackToSavepoint(savepoint);
+                status.releaseSavepoint(savepoint);
+                settleCoalesced(pure, account, accept, settled, false);
+                results.add(CoalescedOrderResult.rejected(request.requestId(), e));
+            }
+        }
+        return results;
+    }
+
+    private PreparedOrder validateCoalesced(Long userId, CreateOrderRequest request) {
+        Timer.Sample validate = stats.startAcceptValidate();
+        try {
+            PreparedOrder prepared = validateAndPrepare(userId, request);
+            stats.recordAcceptValidate(validate, true);
+            return prepared;
+        } catch (BizException e) {
+            stats.recordAcceptValidate(validate, false);
+            throw e;
+        }
+    }
+
+    /** 成功单与单笔一致：受理/pure/account 计时在事务提交瞬间结束（不含 AFTER_COMMIT 撮合） */
+    private void settleCoalescedAtCommit(Timer.Sample pure, Timer.Sample account, Timer.Sample accept,
+                                         AtomicBoolean settled) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            settleCoalesced(pure, account, accept, settled, true);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public int getOrder() {
+                return Ordered.HIGHEST_PRECEDENCE;
+            }
+
+            @Override
+            public void afterCommit() {
+                settleCoalesced(pure, account, accept, settled, true);
+            }
+        });
+    }
+
+    private void settleCoalesced(Timer.Sample pure, Timer.Sample account, Timer.Sample accept,
+                                 AtomicBoolean settled, boolean success) {
+        if (settled.compareAndSet(false, true)) {
+            stats.recordAcceptPure(pure, success);
+            stats.recordAcceptAccount(account, success);
+            stats.recordAccept(accept, success);
+        }
+    }
+
+    private Lock tryAccountLock(Long userId) {        Lock lock = lockProvider.accountLock(userId);
         boolean acquired;
         try {
             acquired = lock.tryLock(3, TimeUnit.SECONDS);

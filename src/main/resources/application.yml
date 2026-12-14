@@ -105,6 +105,14 @@ stocksim:
     # 正确性 480 单测 + 25 门控 IT + 三组压测对账全 0，故标准配置启用。回退改回 false 即可。
     journal-batch-open-lock: true
     merged-account-settlement: true
+    accept-group-commit:
+      # H2 受理端独立下单 group commit：跨请求攒批一次 COMMIT，摊销 fsync。
+      # 默认关闭（G5 验收前）；关闭时下单路径与历史实现零差异。回退改回 false 即可。
+      enabled: false
+      max-size: 16
+      max-wait-ms: 2
+      queue-capacity: 4096
+      response-timeout-ms: 10000
   booking:
     batch:
       # 批次 B 记账微批：G3 验证 booking p99 显著下降且热点下单 p99 未恶化，标准配置启用。

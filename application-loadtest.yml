@@ -11,6 +11,11 @@ stocksim:
     # G3 统一诊断：显式开启 A1+A2，不依赖 Java 默认值推断
     journal-batch-open-lock: true
     merged-account-settlement: true
+    accept-group-commit:
+      # G5 验收结论：H2 否决并回退（lite S3 成交 -32.7%、受理 SINGLE -58%、JMeter 下单 p99 ×2.53）。
+      # 单协调线程把并行事务串行化，攒满批（57.7 单/批）仍只有约 343 单/s，低于单笔并行 812 单/s。
+      # 代码与开关保留备查，标准与压测配置一律 false；同方向不再投入。
+      enabled: false
   quote:
     refresh-interval-ms: 3600000
   trade:

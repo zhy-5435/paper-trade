@@ -3,8 +3,10 @@ package com.stocksim.order.controller;
 import com.stocksim.common.PageResult;
 import com.stocksim.common.Result;
 import com.stocksim.common.context.UserContext;
+import com.stocksim.common.properties.AcceptGroupCommitProperties;
 import com.stocksim.common.ratelimit.RateLimit;
 import com.stocksim.common.ratelimit.RateLimitType;
+import com.stocksim.order.coalesce.OrderAcceptCoalescer;
 import com.stocksim.order.dto.BatchOrderResult;
 import com.stocksim.order.dto.CreateOrderBatchRequest;
 import com.stocksim.order.dto.CreateOrderRequest;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.DeferredResult;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -33,16 +36,43 @@ public class OrderController {
 
     private final OrderService orderService;
     private final OrderCancelService orderCancelService;
+    private final OrderAcceptCoalescer coalescer;
+    private final AcceptGroupCommitProperties groupCommitProperties;
 
-    public OrderController(OrderService orderService, OrderCancelService orderCancelService) {
+    public OrderController(OrderService orderService, OrderCancelService orderCancelService,
+                           OrderAcceptCoalescer coalescer, AcceptGroupCommitProperties groupCommitProperties) {
         this.orderService = orderService;
         this.orderCancelService = orderCancelService;
+        this.coalescer = coalescer;
+        this.groupCommitProperties = groupCommitProperties;
     }
 
-    @Operation(summary = "创建限价单（买/卖，requestId 幂等）")
+    @Operation(summary = "创建限价单（买/卖，requestId 幂等）；group commit 开启时异步响应，语义不变")
     @RateLimit(type = RateLimitType.ORDER)
     @PostMapping
-    public Result<OrderResponse> create(@Valid @RequestBody CreateOrderRequest request) {
+    public Object create(@Valid @RequestBody CreateOrderRequest request) {
+        if (coalescer.isEnabled()) {
+            // userId 必须在容器线程取出：协调线程与异步响应阶段没有 UserContext
+            Long userId = UserContext.userId();
+            DeferredResult<Result<OrderResponse>> deferred =
+                    new DeferredResult<>(groupCommitProperties.getResponseTimeoutMs());
+            var future = coalescer.submit(userId, request);
+            if (future == null) {
+                // 队列满背压：直接走原同步路径，不拒绝、不丢单
+                return Result.ok(orderService.createOrder(userId, request));
+            }
+            future.whenComplete((response, error) -> {
+                if (error != null) {
+                    // 解包 CompletionException，让全局异常处理器按原 BizException 语义输出错误响应
+                    Throwable cause = error instanceof java.util.concurrent.CompletionException && error.getCause() != null
+                            ? error.getCause() : error;
+                    deferred.setErrorResult(cause);
+                } else {
+                    deferred.setResult(Result.ok(response));
+                }
+            });
+            return deferred;
+        }
         return Result.ok(orderService.createOrder(UserContext.userId(), request));
     }
 
