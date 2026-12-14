@@ -314,22 +314,75 @@ function bookingLags() {
 }
 
 function reconcile() {
-  const checks = [
-    ['fund', `SELECT a.user_id,a.balance,COALESCE(SUM(f.change_balance),0) flow_balance,a.frozen_amount,COALESCE(SUM(f.change_frozen),0) flow_frozen FROM user_account a LEFT JOIN fund_flow f ON f.user_id=a.user_id GROUP BY a.user_id,a.balance,a.frozen_amount HAVING a.balance<>flow_balance OR a.frozen_amount<>flow_frozen;`],
-    ['position', `SELECT p.user_id,p.stock_code,p.total_qty,COALESCE(SUM(f.change_qty),0) flow_qty,p.frozen_qty,COALESCE(SUM(f.change_frozen),0) flow_frozen FROM user_position p LEFT JOIN position_flow f ON f.user_id=p.user_id AND f.stock_code=p.stock_code GROUP BY p.user_id,p.stock_code,p.total_qty,p.frozen_qty HAVING p.total_qty<>flow_qty OR p.frozen_qty<>flow_frozen;`],
-    ['order_daily', `SELECT o.order_no,o.matched_qty,COALESCE(SUM(d.deal_qty),0) daily_qty,o.matched_amount,COALESCE(SUM(d.deal_amount),0) daily_amount,o.fee_amount,COALESCE(SUM(d.fee_amount),0) daily_fee FROM trade_order o LEFT JOIN deal_order_daily d ON d.user_id=o.user_id AND d.order_no=o.order_no GROUP BY o.order_no,o.matched_qty,o.matched_amount,o.fee_amount HAVING o.matched_qty<>daily_qty OR o.matched_amount<>daily_amount OR o.fee_amount<>daily_fee;`],
-    ['deal_authority', `SELECT o.order_no,COALESCE(SUM(r.deal_qty),0) record_qty,COALESCE(MAX(d.deal_qty),0) daily_qty FROM trade_order o LEFT JOIN deal_record r ON r.buyer_order_no=o.order_no OR r.seller_order_no=o.order_no LEFT JOIN deal_order_daily d ON d.user_id=o.user_id AND d.order_no=o.order_no GROUP BY o.order_no HAVING record_qty<>daily_qty;`],
-    ['overfill', `SELECT o.order_no,o.entrust_qty,t.record_qty FROM trade_order o JOIN (SELECT order_no,SUM(deal_qty) record_qty FROM (SELECT buyer_order_no order_no,deal_qty FROM deal_record UNION ALL SELECT seller_order_no order_no,deal_qty FROM deal_record) x GROUP BY order_no) t ON t.order_no=o.order_no WHERE t.record_qty>o.entrust_qty;`],
-  ];
-  const output = [];
-  for (const [name, query] of checks) {
-    const rows = sql(query);
-    output.push(`${name}=${rows ? rows.split('\n').length : 0}`);
-    if (rows) output.push(rows);
+  // 对账必须在事实、记账任务与撮合队列完全排空后执行。
+  // 买方/卖方 UNION ALL 聚合只扫描一次，写入临时表供成交量与超撮两项复用；
+  // 全部查询限制在压测用户范围内，避免全表业务数据参与。
+  const text = sql(`
+    CREATE TEMPORARY TABLE rp_record_qty (order_no VARCHAR(64) PRIMARY KEY, record_qty BIGINT NOT NULL) ENGINE=MEMORY
+      SELECT order_no, SUM(deal_qty) record_qty FROM (
+        SELECT buyer_order_no AS order_no, deal_qty FROM deal_record
+          WHERE buyer_user_id BETWEEN ${userIdBase} AND ${userIdMax}
+        UNION ALL
+        SELECT seller_order_no AS order_no, deal_qty FROM deal_record
+          WHERE seller_user_id BETWEEN ${userIdBase} AND ${userIdMax}
+      ) x GROUP BY order_no;
+
+    SELECT '@@fund';
+    SELECT a.user_id,a.balance,COALESCE(SUM(f.change_balance),0) flow_balance,a.frozen_amount,COALESCE(SUM(f.change_frozen),0) flow_frozen
+      FROM user_account a LEFT JOIN fund_flow f ON f.user_id=a.user_id
+      WHERE a.user_id BETWEEN ${userIdBase} AND ${userIdMax}
+      GROUP BY a.user_id,a.balance,a.frozen_amount
+      HAVING a.balance<>flow_balance OR a.frozen_amount<>flow_frozen;
+
+    SELECT '@@position';
+    SELECT p.user_id,p.stock_code,p.total_qty,COALESCE(SUM(f.change_qty),0) flow_qty,p.frozen_qty,COALESCE(SUM(f.change_frozen),0) flow_frozen
+      FROM user_position p LEFT JOIN position_flow f ON f.user_id=p.user_id AND f.stock_code=p.stock_code
+      WHERE p.user_id BETWEEN ${userIdBase} AND ${userIdMax}
+      GROUP BY p.user_id,p.stock_code,p.total_qty,p.frozen_qty
+      HAVING p.total_qty<>flow_qty OR p.frozen_qty<>flow_frozen;
+
+    SELECT '@@order_daily';
+    SELECT o.order_no,o.matched_qty,COALESCE(SUM(d.deal_qty),0) daily_qty,o.matched_amount,
+           COALESCE(SUM(d.deal_amount),0) daily_amount,o.fee_amount,COALESCE(SUM(d.fee_amount),0) daily_fee
+      FROM trade_order o LEFT JOIN deal_order_daily d ON d.user_id=o.user_id AND d.order_no=o.order_no
+      WHERE o.user_id BETWEEN ${userIdBase} AND ${userIdMax}
+      GROUP BY o.order_no,o.matched_qty,o.matched_amount,o.fee_amount
+      HAVING o.matched_qty<>daily_qty OR o.matched_amount<>daily_amount OR o.fee_amount<>daily_fee;
+
+    SELECT '@@deal_authority';
+    SELECT o.order_no,COALESCE(r.record_qty,0) record_qty,COALESCE(SUM(d.deal_qty),0) daily_qty
+      FROM trade_order o
+      LEFT JOIN rp_record_qty r ON r.order_no=o.order_no
+      LEFT JOIN deal_order_daily d ON d.user_id=o.user_id AND d.order_no=o.order_no
+      WHERE o.user_id BETWEEN ${userIdBase} AND ${userIdMax}
+      GROUP BY o.order_no,r.record_qty
+      HAVING record_qty<>daily_qty;
+
+    SELECT '@@overfill';
+    SELECT o.order_no,o.entrust_qty,r.record_qty
+      FROM trade_order o JOIN rp_record_qty r ON r.order_no=o.order_no
+      WHERE o.user_id BETWEEN ${userIdBase} AND ${userIdMax} AND r.record_qty>o.entrust_qty;
+  `);
+  const sections = {};
+  let current = null;
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    if (line.startsWith('@@')) {
+      current = line.slice(2);
+      sections[current] = [];
+      continue;
+    }
+    if (current) sections[current].push(line);
   }
-  const text = output.join('\n');
-  fs.writeFileSync(path.join(perfDir, 'reconcile.txt'), text + '\n');
-  console.log(text);
+  const output = [];
+  for (const name of ['fund', 'position', 'order_daily', 'deal_authority', 'overfill']) {
+    const rows = sections[name] || [];
+    output.push(`${name}=${rows.length}`);
+    output.push(...rows);
+  }
+  const result = output.join('\n');
+  fs.writeFileSync(path.join(perfDir, 'reconcile.txt'), result + '\n');
+  console.log(result);
 }
 
 function cleanup() {

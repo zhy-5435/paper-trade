@@ -7,6 +7,10 @@ spring:
     accept-count: 500
 
 stocksim:
+  perf:
+    # G3 统一诊断：显式开启 A1+A2，不依赖 Java 默认值推断
+    journal-batch-open-lock: true
+    merged-account-settlement: true
   quote:
     refresh-interval-ms: 3600000
   trade:
@@ -16,6 +20,9 @@ stocksim:
   match:
     engine: striped
     test-mode: true
+  booking:
+    batch:
+      enabled: true
   mq:
     test-mode: true
     compensate-interval-ms: 60000

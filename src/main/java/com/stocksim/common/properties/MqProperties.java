@@ -12,6 +12,8 @@ public class MqProperties {
     private String buyConsumerGroup = "stocksim-buy-consumer";
     private String sellConsumerGroup = "stocksim-sell-consumer";
     private String dealConsumerGroup = "stocksim-deal-consumer";
+    /** 统一 DEAL 消息分区键：stockCode（批次 B，同股票顺序）或 dealNo（逐成交） */
+    private String dealHashKey = "stockCode";
     private int maxReconsumeTimes = 5;
     private int dealConsumeThreadMin = 16;
     private int dealConsumeThreadMax = 32;
@@ -72,6 +74,14 @@ public class MqProperties {
 
     public void setDealConsumerGroup(String dealConsumerGroup) {
         this.dealConsumerGroup = dealConsumerGroup;
+    }
+
+    public String getDealHashKey() {
+        return dealHashKey;
+    }
+
+    public void setDealHashKey(String dealHashKey) {
+        this.dealHashKey = dealHashKey;
     }
 
     public int getMaxReconsumeTimes() {

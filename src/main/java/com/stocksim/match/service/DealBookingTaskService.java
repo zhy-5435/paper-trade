@@ -24,6 +24,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -104,6 +105,19 @@ public class DealBookingTaskService {
     /** 合并记账一次取回双侧任务，替代逐侧 COUNT 流水 + 查任务 */
     public List<DealBookingTask> findBoth(String dealNo) {
         return taskMapper.selectByDealNo(dealNo);
+    }
+
+    /** 批次 B：一次取回整批成交的任务行，避免逐笔查询 */
+    public List<DealBookingTask> findByDealNos(Collection<String> dealNos) {
+        if (dealNos.isEmpty()) {
+            return List.of();
+        }
+        return taskMapper.selectByDealNos(dealNos);
+    }
+
+    /** 批次 B：成功任务集合批量置已记账，与批次账务同事务提交 */
+    public int markBookedBatch(List<DealBookingTask> tasks) {
+        return tasks.isEmpty() ? 0 : taskMapper.markBookedBatch(tasks);
     }
 
     public DealBookingTask find(String dealNo, boolean buy) {

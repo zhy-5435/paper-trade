@@ -45,6 +45,8 @@ class MatchSweeperTest {
     private DealRecordMapper dealRecordMapper;
     @Mock
     private MatchDispatcher dispatcher;
+    @Mock
+    private MatchStats stats;
 
     private MatchProperties properties;
     private MatchSweeper sweeper;
@@ -54,7 +56,7 @@ class MatchSweeperTest {
         properties = new MatchProperties();
         properties.setSweeperBatchSize(500);
         sweeper = new MatchSweeper(tradeOrderMapper, stockQuoteMapper, settlementBatchMapper,
-                dealRecordMapper, dispatcher, properties);
+                dealRecordMapper, dispatcher, properties, stats);
     }
 
     private TradeOrder order(long id, String orderNo, String stockCode) {

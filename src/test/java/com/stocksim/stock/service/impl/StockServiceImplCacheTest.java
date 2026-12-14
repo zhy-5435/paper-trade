@@ -5,6 +5,7 @@ import com.stocksim.common.ErrorCode;
 import com.stocksim.common.cache.CacheKeys;
 import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.properties.CacheProperties;
+import com.stocksim.common.properties.StockProperties;
 import com.stocksim.stock.dto.CreateStockRequest;
 import com.stocksim.stock.dto.StockResponse;
 import com.stocksim.stock.dto.UpdateStockRequest;
@@ -12,6 +13,7 @@ import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
 import com.stocksim.stock.event.QuoteChangedEvent;
 import com.stocksim.stock.event.StockStatusChangedEvent;
+import com.stocksim.stock.cache.StockLocalCache;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,8 +55,10 @@ class StockServiceImplCacheTest {
 
     @BeforeEach
     void setUp() {
+        StockProperties stockProperties = new StockProperties();
+        stockProperties.getLocalCache().setEnabled(false);
         service = new StockServiceImpl(stockInfoMapper, stockQuoteMapper, cacheClient, new CacheProperties(),
-                eventPublisher);
+                stockProperties, new StockLocalCache(stockInfoMapper, stockProperties), eventPublisher);
     }
 
     private StockInfo stock() {

@@ -2,6 +2,7 @@ package com.stocksim.match.engine;
 
 import com.stocksim.common.alarm.AlertNotifier;
 import com.stocksim.common.properties.MatchProperties;
+import com.stocksim.common.properties.PerfProperties;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealBookingTaskMapper;
@@ -31,12 +32,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -69,6 +72,7 @@ class DealJournalTest {
     private ObjectProvider<MatchTestHooks> testHooksProvider;
 
     private MatchProperties properties;
+    private PerfProperties perfProperties;
     private MatchTestHooks testHooks;
     private DealJournal journal;
     private final List<JournalAckCmd> acks = new CopyOnWriteArrayList<>();
@@ -78,6 +82,7 @@ class DealJournalTest {
     @BeforeEach
     void setUp() {
         properties = new MatchProperties();
+        perfProperties = new PerfProperties();
         properties.getJournal().setBatchSize(4);
         properties.getJournal().setLingerMs(0);
         properties.getJournal().setQueueCapacity(16);
@@ -93,7 +98,7 @@ class DealJournalTest {
         lenient().when(bookingTaskMapper.insertBatch(anyList())).thenAnswer(inv -> ((List<?>) inv.getArgument(0)).size());
         lenient().when(stockQuoteMapper.accumulateDeal(anyString(), anyLong(), any())).thenReturn(1);
         lenient().when(dealRecordMapper.selectExistingDealNos(anyList())).thenReturn(List.of());
-        journal = new DealJournal(properties, dealRecordMapper, bookingTaskMapper, tradeOrderMapper,
+        journal = new DealJournal(properties, perfProperties, dealRecordMapper, bookingTaskMapper, tradeOrderMapper,
                 stockQuoteMapper, transactionTemplate, stats, notifier, alertNotifier, testHooksProvider);
         journal.setAckSink(command -> {
             acks.add(command);
@@ -313,9 +318,38 @@ class DealJournalTest {
     @Test
     void queueIsBoundedAndRejectsBeforeStart() {
         properties.getJournal().setQueueCapacity(1);
-        DealJournal bounded = new DealJournal(properties, dealRecordMapper, bookingTaskMapper, tradeOrderMapper,
+        DealJournal bounded = new DealJournal(properties, perfProperties, dealRecordMapper, bookingTaskMapper, tradeOrderMapper,
                 stockQuoteMapper, transactionTemplate, stats, notifier, alertNotifier, testHooksProvider);
         assertThat(bounded.offer(draft("D1", 1, 0, "B1", "S1", 100))).isFalse();
+    }
+
+    @Test
+    void batchOpenLockUsesSingleBulkLockWhenEnabled() {
+        perfProperties.setJournalBatchOpenLock(true);
+        when(tradeOrderMapper.lockOpenOrders(anyCollection()))
+                .thenReturn(List.of("B1", "S1"));
+
+        runSingle(draft("D1", 1, 0, "B1", "S1", 100));
+
+        verify(tradeOrderMapper).lockOpenOrders(anyCollection());
+        verify(tradeOrderMapper, never()).touchOpenOrder(anyString());
+        assertThat(haltReason.get()).isNull();
+    }
+
+    @Test
+    void batchOpenLockMismatchRetriesThenFailStops() {
+        perfProperties.setJournalBatchOpenLock(true);
+        when(tradeOrderMapper.lockOpenOrders(anyCollection())).thenReturn(List.of("B1"));
+
+        testHooks.pauseJournal();
+        journal.start();
+        journal.offer(draft("D1", 1, 0, "B1", "S1", 100));
+        testHooks.resumeJournal();
+        journal.awaitIdle(3_000);
+
+        assertThat(haltReason.get()).contains("重试耗尽");
+        verify(dealRecordMapper, never()).insertBatch(anyList());
+        verify(bookingTaskMapper, never()).insertBatch(anyList());
     }
 
     private void runSingle(DealDraft draft) {

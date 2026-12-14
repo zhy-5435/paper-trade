@@ -18,6 +18,9 @@ spring:
     hikari:
       maximum-pool-size: 40
       minimum-idle: 10
+      # A6 审计结论：行情刷新/登录/审计/对账回填存在非事务写入，
+      # 全局 auto-commit=false 会改变其提交语义，故保持自动提交。
+      auto-commit: true
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss.SSS
     time-zone: Asia/Shanghai
@@ -97,9 +100,34 @@ stocksim:
     commission-rate: 0.00025
     commission-min: 5
     stamp-tax-rate: 0.0005
+  perf:
+    # A1/A2 减量开关：G3 统一诊断验证 A1+A2+B 组合全链路 +22.4%（161.36→197.58 成交/s），
+    # 正确性 480 单测 + 25 门控 IT + 三组压测对账全 0，故标准配置启用。回退改回 false 即可。
+    journal-batch-open-lock: true
+    merged-account-settlement: true
+  booking:
+    batch:
+      # 批次 B 记账微批：G3 验证 booking p99 显著下降且热点下单 p99 未恶化，标准配置启用。
+      # max-size=1 等价关闭攒批但保留执行器；enabled=false 回退逐成交 bookBoth()。
+      enabled: true
+      max-size: 16
+      max-wait-ms: 2
+      queue-capacity: 4096
+      retry-attempts: 3
+      retry-backoff-ms: 50
+      idle-timeout-ms: 30000
+  stock:
+    local-cache:
+      enabled: true
+      ttl-ms: 60000
+      max-size: 5000
   quote:
     refresh-interval-ms: 3000
     walk-step-ratio: 0.002
+    local-read-cache:
+      enabled: true
+      ttl-ms: 1000
+      max-size: 10000
   deal:
     # 成交回报实现切换：sync|mq（Q11）。M4 起默认 mq；切回 sync 走第一轮同步基线
     notify: mq
@@ -138,6 +166,8 @@ stocksim:
     max-reconsume-times: 5
     deal-consume-thread-min: 16
     deal-consume-thread-max: 32
+    # 统一 DEAL 分区键：stockCode（批次 B 同股票顺序）；回退前必须排空旧消息与任务
+    deal-hash-key: stockCode
     compensate-interval-ms: 5000
     # 补偿以 deal_booking_task 为驱动，扫所有待记账任务；单轮扫描/回填上限
     compensate-batch-size: 200

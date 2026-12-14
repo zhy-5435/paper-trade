@@ -198,6 +198,52 @@ public class AccountServiceImpl implements AccountService {
         sink.add(buildFlow(before, 7, amount.negate(), BigDecimal.ZERO, 2, bizNo, null, flowNo, "手续费"));
     }
 
+    @Override
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
+    public void settleBuy(Long userId, BigDecimal amount, BigDecimal unfreezeAmount, BigDecimal fee,
+                          String flowNo, String feeFlowNo, String bizNo, List<FundFlow> sink) {
+        requirePositive(amount);
+        if (unfreezeAmount == null || unfreezeAmount.signum() < 0) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "解冻金额非法");
+        }
+        if (fee == null || fee.signum() < 0) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "手续费非法");
+        }
+        UserAccount before = requireAccountForUpdate(userId);
+        if (userAccountMapper.settleBuyForBooking(userId, amount, unfreezeAmount, fee) == 0) {
+            throw accountBookingFailure(userId, "买入合并结算失败：余额或冻结金额不足");
+        }
+        sink.add(buildFlow(before, 5, amount.negate(), unfreezeAmount.negate(), 2, bizNo, null, flowNo, "买入扣款"));
+        if (fee.signum() > 0) {
+            sink.add(buildFlow(before.getId(), before.getUserId(),
+                    before.getBalance().subtract(amount), before.getFrozenAmount().subtract(unfreezeAmount),
+                    7, fee.negate(), BigDecimal.ZERO, 2, bizNo, null, feeFlowNo, "手续费"));
+        }
+    }
+
+    @Override
+    @Transactional(noRollbackFor = {BookingInvariantException.class, DataIntegrityViolationException.class})
+    public void settleSell(Long userId, BigDecimal amount, BigDecimal fee,
+                           String flowNo, String feeFlowNo, String bizNo, List<FundFlow> sink) {
+        requirePositive(amount);
+        if (fee == null || fee.signum() < 0) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "手续费非法");
+        }
+        UserAccount before = requireAccountForUpdate(userId);
+        int updated = fee.signum() == 0
+                ? userAccountMapper.creditForBooking(userId, amount)
+                : userAccountMapper.settleSellForBooking(userId, amount, fee);
+        if (updated == 0) {
+            throw accountBookingFailure(userId, "卖出合并结算失败：可用资金不足");
+        }
+        sink.add(buildFlow(before, 6, amount, BigDecimal.ZERO, 2, bizNo, null, flowNo, "卖出入账"));
+        if (fee.signum() > 0) {
+            sink.add(buildFlow(before.getId(), before.getUserId(),
+                    before.getBalance().add(amount), before.getFrozenAmount(),
+                    7, fee.negate(), BigDecimal.ZERO, 2, bizNo, null, feeFlowNo, "手续费"));
+        }
+    }
+
     private void flush(List<FundFlow> flows) {
         if (!flows.isEmpty()) {
             fundFlowMapper.insertBatch(flows);
@@ -279,19 +325,26 @@ public class AccountServiceImpl implements AccountService {
 
     private FundFlow buildFlow(UserAccount account, int flowType, BigDecimal changeBalance, BigDecimal changeFrozen,
                                int bizType, String bizNo, String requestId, String flowNo, String remark) {
+        return buildFlow(account.getId(), account.getUserId(), account.getBalance(), account.getFrozenAmount(),
+                flowType, changeBalance, changeFrozen, bizType, bizNo, requestId, flowNo, remark);
+    }
+
+    private FundFlow buildFlow(Long accountId, Long userId, BigDecimal balanceBefore, BigDecimal frozenBefore,
+                               int flowType, BigDecimal changeBalance, BigDecimal changeFrozen,
+                               int bizType, String bizNo, String requestId, String flowNo, String remark) {
         FundFlow flow = new FundFlow();
         flow.setId(IdWorker.getId());
         flow.setFlowNo(flowNo);
-        flow.setUserId(account.getUserId());
-        flow.setAccountId(account.getId());
+        flow.setUserId(userId);
+        flow.setAccountId(accountId);
         flow.setRequestId(requestId);
         flow.setFlowType(flowType);
         flow.setChangeBalance(changeBalance);
         flow.setChangeFrozen(changeFrozen);
-        flow.setBalanceBefore(account.getBalance());
-        flow.setBalanceAfter(account.getBalance().add(changeBalance));
-        flow.setFrozenBefore(account.getFrozenAmount());
-        flow.setFrozenAfter(account.getFrozenAmount().add(changeFrozen));
+        flow.setBalanceBefore(balanceBefore);
+        flow.setBalanceAfter(balanceBefore.add(changeBalance));
+        flow.setFrozenBefore(frozenBefore);
+        flow.setFrozenAfter(frozenBefore.add(changeFrozen));
         flow.setBizType(bizType);
         flow.setBizNo(bizNo);
         flow.setRemark(remark);

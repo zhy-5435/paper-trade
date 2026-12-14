@@ -3,6 +3,7 @@ package com.stocksim.mq;
 import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.DealContext;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealRecordMapper;
@@ -37,16 +38,18 @@ public class DealCompensateTask {
     private final DealMessageProducer producer;
     private final MqProperties mqProperties;
     private final MatchProperties matchProperties;
+    private final MatchStats stats;
 
     public DealCompensateTask(DealRecordMapper dealRecordMapper, DealBookingService bookingService,
                               DealBookingTaskService taskService, DealMessageProducer producer,
-                              MqProperties mqProperties, MatchProperties matchProperties) {
+                              MqProperties mqProperties, MatchProperties matchProperties, MatchStats stats) {
         this.dealRecordMapper = dealRecordMapper;
         this.bookingService = bookingService;
         this.taskService = taskService;
         this.producer = producer;
         this.mqProperties = mqProperties;
         this.matchProperties = matchProperties;
+        this.stats = stats;
     }
 
     @Scheduled(fixedDelayString = "${stocksim.mq.compensate-interval-ms:5000}")
@@ -85,6 +88,7 @@ public class DealCompensateTask {
                     boolean buy = task.getSide() == DealBookingTask.SIDE_BUY;
                     if (bookingService.alreadyBooked(dealNo, buy)) {
                         taskService.markBooked(dealNo, buy);
+                        stats.compensationRecovered();
                     } else {
                         anyPending = true;
                     }
@@ -112,6 +116,7 @@ public class DealCompensateTask {
                 if (bookingService.alreadyBooked(record.getDealNo(), buy)) {
                     // 任务状态滞后于账务（如升级前已记账/回填窗口）：以流水为准自愈
                     taskService.markBooked(record.getDealNo(), buy);
+                    stats.compensationRecovered();
                     continue;
                 }
                 producer.resendOrderly(DealContext.from(record), buy);

@@ -103,6 +103,14 @@ public class DealBookingMergedService {
                 taskService.markBooked(ctx.dealNo(), buy);
             });
         } catch (RuntimeException e) {
+            if (DealBookingTaskService.isDeterministicFailure(e)
+                    && bookingService.alreadyBookedNow(ctx.dealNo(), buy)) {
+                // 并发重复投递：本侧流水已由另一事务提交，失败只是重复记账，补置任务已记账
+                taskService.markBooked(ctx.dealNo(), buy);
+                log.debug("合并记账单侧重复投递，流水已存在按已记账处理, dealNo={}, side={}",
+                        ctx.dealNo(), buy ? "BUY" : "SELL");
+                return;
+            }
             if (!failureHandler.handleInCurrentTransaction(ctx.dealNo(), buy, e)) {
                 throw e;
             }

@@ -22,6 +22,14 @@ public class DealBookingMergedTransactionConfig {
         return template;
     }
 
+    /** 批次 B：一个股票微批一个外层事务，批量 SQL 在提交前一次落库 */
+    @Bean
+    public TransactionTemplate dealBookingBatchTransactionTemplate(PlatformTransactionManager transactionManager) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+        return template;
+    }
+
     @Bean
     public TransactionTemplate dealBookingSideTransactionTemplate(PlatformTransactionManager transactionManager) {
         TransactionTemplate template = new TransactionTemplate(transactionManager);

@@ -1,5 +1,6 @@
 package com.stocksim.mq;
 
+import com.stocksim.common.properties.BookingBatchProperties;
 import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.entity.DealBookingTask;
@@ -32,16 +33,21 @@ public class DealBookingConsumer implements RocketMQListener<DealBookingMessage>
     private final MqProperties mqProperties;
     private final DealBookingFailureHandler failureHandler;
     private final MatchStats stats;
+    private final BookingBatchProperties batchProperties;
+    private final BookingBatchExecutor batchExecutor;
 
     public DealBookingConsumer(DealBookingMergedService mergedService, DealBookingTaskService taskService,
                                MqTestHooks testHooks, MqProperties mqProperties,
-                               DealBookingFailureHandler failureHandler, MatchStats stats) {
+                               DealBookingFailureHandler failureHandler, MatchStats stats,
+                               BookingBatchProperties batchProperties, BookingBatchExecutor batchExecutor) {
         this.mergedService = mergedService;
         this.taskService = taskService;
         this.testHooks = testHooks;
         this.mqProperties = mqProperties;
         this.failureHandler = failureHandler;
         this.stats = stats;
+        this.batchProperties = batchProperties;
+        this.batchExecutor = batchExecutor;
     }
 
     @Override
@@ -49,6 +55,14 @@ public class DealBookingConsumer implements RocketMQListener<DealBookingMessage>
         if (testHooks.isConsumePaused()) {
             testHooks.markConsumePaused();
             throw new IllegalStateException("[test-mode] 统一成交消费暂停, dealNo=" + message.getDealNo());
+        }
+        if (batchProperties.isEnabled()) {
+            // 批次 B：登记首次消费时间（MQ 等收阶段）；入队成功才返回（ACK）；队列满抛出由 MQ 重试
+            stats.recordBatchReceived(message.getDealNo());
+            if (!batchExecutor.submit(message.toDealContext())) {
+                throw new IllegalStateException("本地记账队列已满，等待 MQ 重试, dealNo=" + message.getDealNo());
+            }
+            return;
         }
         // 同一事务记双侧：同线程按侧登记尝试，提交后两侧分别归集 lag/阶段耗时
         stats.beginBookingAttempt(message.getDealNo(), DealBookingTask.SIDE_BUY);

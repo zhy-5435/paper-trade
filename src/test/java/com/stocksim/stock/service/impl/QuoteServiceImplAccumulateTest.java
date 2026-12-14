@@ -7,6 +7,7 @@ import com.stocksim.common.properties.CacheProperties;
 import com.stocksim.common.properties.QuoteProperties;
 import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.stock.cache.AuthoritativeQuoteCache;
+import com.stocksim.stock.cache.QuoteReadCache;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +47,7 @@ class QuoteServiceImplAccumulateTest {
     void setUp() {
         service = new QuoteServiceImpl(stockInfoMapper, stockQuoteMapper,
                 new QuoteProperties(), new TradeProperties(), cacheClient, new CacheProperties(),
-                new AuthoritativeQuoteCache(), eventPublisher);
+                new AuthoritativeQuoteCache(), new QuoteReadCache(new QuoteProperties()), eventPublisher);
     }
 
     @Test

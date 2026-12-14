@@ -33,4 +33,23 @@ public interface UserAccountMapper extends BaseMapper<UserAccount> {
     @Update("UPDATE user_account SET balance = balance - #{amount}, version = version + 1, update_time = NOW(3) "
             + "WHERE user_id = #{userId} AND deleted = 0 AND balance - frozen_amount >= #{amount}")
     int feeForBooking(@Param("userId") Long userId, @Param("amount") BigDecimal amount);
+
+    /**
+     * 买入一次条件更新完成「扣成交金额 + 解冻 + 扣佣金」。
+     * 与顺序 deduct→fee 等价：balance-amount>=0、frozen>=unfreeze、扣款后可用>=fee
+     * 合并后即 balance>=amount+fee 且 frozen>=unfreeze。
+     */
+    @Update("UPDATE user_account SET balance = balance - #{amount} - #{fee}, "
+            + "frozen_amount = frozen_amount - #{unfreezeAmount}, version = version + 1, update_time = NOW(3) "
+            + "WHERE user_id = #{userId} AND deleted = 0 AND balance >= #{amount} + #{fee} "
+            + "AND frozen_amount >= #{unfreezeAmount}")
+    int settleBuyForBooking(@Param("userId") Long userId, @Param("amount") BigDecimal amount,
+                            @Param("unfreezeAmount") BigDecimal unfreezeAmount,
+                            @Param("fee") BigDecimal fee);
+
+    /** 卖出一次条件更新完成「入账 + 扣费用」：等价于 credit→fee 后的可用资金校验。 */
+    @Update("UPDATE user_account SET balance = balance + #{amount} - #{fee}, version = version + 1, update_time = NOW(3) "
+            + "WHERE user_id = #{userId} AND deleted = 0 AND balance + #{amount} - frozen_amount >= #{fee}")
+    int settleSellForBooking(@Param("userId") Long userId, @Param("amount") BigDecimal amount,
+                             @Param("fee") BigDecimal fee);
 }

@@ -4,6 +4,7 @@ import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
+import com.stocksim.common.properties.PerfProperties;
 import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealOrderDaily;
@@ -89,7 +90,7 @@ class SyncDealNotifyTest {
         FeeCalculator feeCalculator = new FeeCalculator(new TradeProperties());
         DealBookingService bookingService = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper,
                 fundFlowMapper, positionFlowMapper, orderService, accountService, positionService, feeCalculator,
-                bookingTaskService);
+                bookingTaskService, new PerfProperties());
         DealFactService dealFactService = new DealFactService(dealRecordMapper, quoteService, bookingTaskService,
                 tradeOrderMapper);
         notify = new SyncDealNotify(bookingService, dealFactService, failureHandler, bookingTaskService,

@@ -12,6 +12,7 @@ import com.stocksim.common.properties.CacheProperties;
 import com.stocksim.common.properties.QuoteProperties;
 import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.stock.cache.AuthoritativeQuoteCache;
+import com.stocksim.stock.cache.QuoteReadCache;
 import com.stocksim.stock.dto.QuoteResponse;
 import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
@@ -28,7 +29,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -44,12 +49,13 @@ public class QuoteServiceImpl implements QuoteService {
     private final RedisCacheClient cacheClient;
     private final CacheProperties cacheProperties;
     private final AuthoritativeQuoteCache authoritativeCache;
+    private final QuoteReadCache readCache;
     private final ApplicationEventPublisher eventPublisher;
 
     public QuoteServiceImpl(StockInfoMapper stockInfoMapper, StockQuoteMapper stockQuoteMapper,
                             QuoteProperties quoteProperties, TradeProperties tradeProperties,
                             RedisCacheClient cacheClient, CacheProperties cacheProperties,
-                            AuthoritativeQuoteCache authoritativeCache,
+                            AuthoritativeQuoteCache authoritativeCache, QuoteReadCache readCache,
                             ApplicationEventPublisher eventPublisher) {
         this.stockInfoMapper = stockInfoMapper;
         this.stockQuoteMapper = stockQuoteMapper;
@@ -58,6 +64,7 @@ public class QuoteServiceImpl implements QuoteService {
         this.cacheClient = cacheClient;
         this.cacheProperties = cacheProperties;
         this.authoritativeCache = authoritativeCache;
+        this.readCache = readCache;
         this.eventPublisher = eventPublisher;
     }
 
@@ -124,9 +131,37 @@ public class QuoteServiceImpl implements QuoteService {
         if (codes == null || codes.isEmpty()) {
             return List.of();
         }
-        List<StockQuote> quotes = stockQuoteMapper.selectList(
-                new LambdaQueryWrapper<StockQuote>().in(StockQuote::getStockCode, codes));
-        return quotes.stream().map(this::toResponse).toList();
+        if (!quoteProperties.getLocalReadCache().isEnabled()) {
+            List<StockQuote> quotes = stockQuoteMapper.selectList(
+                    new LambdaQueryWrapper<StockQuote>().in(StockQuote::getStockCode, codes));
+            return quotes.stream().map(this::toResponse).toList();
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>(codes);
+        Map<String, QuoteResponse> found = new HashMap<>(unique.size());
+        List<String> missing = new ArrayList<>();
+        for (String code : unique) {
+            QuoteResponse cached = readCache.get(code);
+            if (cached == null) {
+                missing.add(code);
+            } else {
+                found.put(code, cached);
+            }
+        }
+        if (!missing.isEmpty()) {
+            List<StockQuote> quotes = stockQuoteMapper.selectList(
+                    new LambdaQueryWrapper<StockQuote>().in(StockQuote::getStockCode, missing));
+            List<QuoteResponse> loaded = quotes.stream().map(this::toResponse).toList();
+            loaded.forEach(quote -> found.put(quote.stockCode(), quote));
+            readCache.putAll(loaded);
+        }
+        List<QuoteResponse> result = new ArrayList<>(found.size());
+        for (String code : unique) {
+            QuoteResponse quote = found.get(code);
+            if (quote != null) {
+                result.add(quote);
+            }
+        }
+        return result;
     }
 
     @Override

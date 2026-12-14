@@ -10,17 +10,21 @@ import org.springframework.transaction.event.TransactionalEventListener;
 public class QuoteCacheInvalidator {
 
     private final AuthoritativeQuoteCache cache;
+    private final QuoteReadCache readCache;
 
-    public QuoteCacheInvalidator(AuthoritativeQuoteCache cache) {
+    public QuoteCacheInvalidator(AuthoritativeQuoteCache cache, QuoteReadCache readCache) {
         this.cache = cache;
+        this.readCache = readCache;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onQuoteChanged(QuoteChangedEvent event) {
         if (event.stockCode() == null) {
             cache.invalidateAll();
+            readCache.invalidateAll();
         } else {
             cache.invalidate(event.stockCode());
+            readCache.invalidate(event.stockCode());
         }
     }
 }

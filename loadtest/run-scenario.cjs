@@ -11,7 +11,8 @@ const arrivalRate = Number(process.env.ARRIVAL_RATE || 0);
 const rampTime = Number(process.env.RAMP_TIME || 5);
 const warmupSeconds = Number(process.env.LOAD_WARMUP_SECONDS || 3);
 const startupWarmupSeconds = Number(process.env.STARTUP_WARMUP_SECONDS || 0);
-const maxThreads = scenario === 'S2' ? 100 : 200;
+// G3 诊断：允许显式提高并发上限以区分闭环线程数限制与服务端限制（默认保持历史上限）
+const maxThreads = Number(process.env.MAX_THREADS || (scenario === 'S2' ? 100 : 200));
 if (!/^S[1-4]$/.test(scenario || '') || !Number.isInteger(threads) || threads < 1 || threads > maxThreads
   || !Number.isInteger(duration) || duration < 1 || !Number.isFinite(arrivalRate) || arrivalRate < 0
   || !Number.isInteger(rampTime) || rampTime < 0 || !Number.isInteger(warmupSeconds) || warmupSeconds < 0
@@ -20,6 +21,14 @@ if (!/^S[1-4]$/.test(scenario || '') || !Number.isInteger(threads) || threads < 
 }
 const label = process.env.RUN_LABEL || scenario;
 if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('RUN_LABEL contains unsupported characters');
+const mqTopic = process.env.MQ_TOPIC || '';
+const mqConsumerGroup = process.env.MQ_CONSUMER_GROUP || '';
+if (!mqTopic || !mqConsumerGroup) {
+  throw new Error('每轮必须显式指定独立的 MQ_TOPIC 与 MQ_CONSUMER_GROUP，避免复用旧消息');
+}
+if (!mqTopic.includes(label) || !mqConsumerGroup.includes(label)) {
+  throw new Error('MQ_TOPIC/MQ_CONSUMER_GROUP 必须包含 RUN_LABEL，保证本轮到消息与日志可追溯');
+}
 const purpose = process.env.PURPOSE || (scenario === 'S4' ? 'mixed' : 'acceptance');
 const jmeter = path.resolve(jmeterArg || process.env.JMETER_HOME || 'target/tools/apache-jmeter-5.6.3');
 const matchMode = process.env.MATCH_MODE || 'striped';
@@ -134,7 +143,45 @@ async function snapshot() {
     retryBackoffBuyCount: await value('booking.retry.backoff', [`mode:${matchMode}`, 'side:buy']),
     retryBackoffSellCount: await value('booking.retry.backoff', [`mode:${matchMode}`, 'side:sell']),
     pendingBookings: await value('match.pending.bookings', []),
+    dispatcherRunning: await value('match.running', []),
+    dispatcherFailStopped: await value('match.fail.stopped', []),
+    dispatcherSuspended: await value('match.suspended', []),
+    journalPendingDrafts: await value('match.journal.pending.drafts', []),
+    journalQueueDepth: await value('match.journal.queue.depth', []),
+    queueDepth: await value('match.queue.depth', []),
+    pendingFactQty: await value('match.pending.fact.qty', []),
   };
+}
+
+const STARTUP_REQUIRED_METRICS = [
+  'dispatcherRunning', 'dispatcherFailStopped', 'dispatcherSuspended',
+  'acceptSuccessCount', 'acceptPureCount', 'factSuccessCount',
+  'bookingBuyCount', 'bookingSellCount', 'pendingBookings',
+  'journalPendingDrafts', 'journalQueueDepth', 'queueDepth',
+];
+
+const DRAIN_REQUIRED_METRICS = [
+  'dispatcherRunning', 'dispatcherFailStopped', 'pendingBookings',
+  'journalPendingDrafts', 'journalQueueDepth', 'queueDepth', 'pendingFactQty',
+];
+
+function requireMetrics(snapshotValues, keys, phase) {
+  const missing = keys.filter((key) => snapshotValues[key] == null);
+  if (missing.length) {
+    throw new Error(`${phase} 指标缺失，本轮判无效: ${missing.join(',')}`);
+  }
+}
+
+async function validateReadiness() {
+  metricsBefore = await snapshot();
+  requireMetrics(metricsBefore, STARTUP_REQUIRED_METRICS, '就绪检查');
+  if (metricsBefore.dispatcherRunning !== 1) throw new Error('撮合 dispatcher 未运行，本轮判无效');
+  if (metricsBefore.dispatcherFailStopped !== 0) throw new Error('撮合 dispatcher 处于 fail-stop，本轮判无效');
+  if (metricsBefore.dispatcherSuspended !== 0) throw new Error('撮合 dispatcher 处于暂停，本轮判无效');
+  if (metricsBefore.pendingBookings !== 0 || metricsBefore.journalPendingDrafts !== 0
+    || metricsBefore.journalQueueDepth !== 0 || metricsBefore.queueDepth !== 0) {
+    throw new Error('重启后撮合/记账队列非空，本轮判无效');
+  }
 }
 
 function databaseStatus() {
@@ -184,6 +231,36 @@ async function waitForFactsStable() {
   throw new Error('成交事实在压测结束后 60 秒内未稳定');
 }
 
+async function waitForFullDrain() {
+  const started = Date.now();
+  const deadline = started + 300000;
+  let previousDeals = -1;
+  let stable = 0;
+  let last = null;
+  while (Date.now() < deadline) {
+    const currentStatus = databaseStatus();
+    const currentMetrics = await snapshot();
+    requireMetrics(currentMetrics, DRAIN_REQUIRED_METRICS, '排空检查');
+    if (currentMetrics.dispatcherFailStopped !== 0) {
+      throw new Error('排空期间撮合进入 fail-stop，本轮判无效');
+    }
+    stable = currentStatus.deals === previousDeals ? stable + 1 : 0;
+    previousDeals = currentStatus.deals;
+    last = { status: currentStatus, metrics: currentMetrics };
+    const drained = currentStatus.pending_tasks === 0
+      && currentMetrics.pendingBookings === 0
+      && currentMetrics.journalPendingDrafts === 0
+      && currentMetrics.journalQueueDepth === 0
+      && currentMetrics.queueDepth === 0
+      && currentMetrics.pendingFactQty === 0;
+    if (drained && stable >= 3) {
+      return { ...last, seconds: (Date.now() - started) / 1000 };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`事实/记账任务/撮合队列 300 秒内未完全排空: ${JSON.stringify(last?.status ?? {})}`);
+}
+
 async function waitForS2Terminal() {
   const deadline = Date.now() + 60000;
   let current = databaseStatus();
@@ -205,6 +282,10 @@ async function measureLoadedCapacity(firstStart) {
     const completed = initial.booked_tasks - (statusBefore?.booked_tasks ?? 0);
     const result = {
       method: 'load-window-completion',
+      // 口径修正（04 复核 §2.1）：这是含爬升/收尾的窗口平均完成率，不是饱和容量上限。
+      // capacityDealsPerSecond 字段保留仅为兼容历史数据，解读一律用 windowCompletionRate。
+      metricSemantics: 'window_average_completion_rate_not_saturation_limit',
+      windowCompletionRate: completed / 2 / elapsedSeconds,
       factStabilizationSeconds: stabilized.seconds,
       initialPendingTasks: 0,
       completedTasks: completed,
@@ -254,6 +335,8 @@ let metricsAfterLoad = null;
 let metricsBefore = null;
 let status = null;
 let statusBefore = null;
+let databaseAfterLoad = null;
+let drain = null;
 let reconcileText = null;
 let capacity = null;
 let activeSeconds = null;
@@ -269,13 +352,19 @@ async function main() {
     console.log(`waiting for consumer startup: ${startupWarmupSeconds}s`);
     sleep(startupWarmupSeconds * 1000);
   }
-  metricsBefore = await snapshot();
+  await validateReadiness();
   statusBefore = databaseStatus();
   if (statusBefore.orders !== 0 || statusBefore.deals !== 0 || statusBefore.pending_tasks !== 0 || statusBefore.booked_tasks !== 0) {
     throw new Error('压测数据库计数非零，请先重置压测数据');
   }
-  if ((metricsBefore.acceptSuccessCount ?? 0) !== 0 || (metricsBefore.acceptPureCount ?? 0) !== 0) {
+  if (metricsBefore.acceptSuccessCount !== 0 || metricsBefore.acceptPureCount !== 0) {
     throw new Error('Micrometer 受理计数非零，请为每个场景重启应用后再压测');
+  }
+  // 复用 topic/消费组时，旧消息可能在重置数据库后才被消费；静默期后再次确认零计数
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  const quiet = databaseStatus();
+  if (quiet.orders !== 0 || quiet.deals !== 0 || quiet.pending_tasks !== 0 || quiet.failed_tasks !== 0) {
+    throw new Error(`静默期出现旧消息污染，本轮判无效: ${JSON.stringify(quiet)}`);
   }
   if (warmupSeconds > 0) sleep(warmupSeconds * 1000);
   console.log(command([
@@ -317,19 +406,17 @@ async function main() {
   if (steadySeconds <= 0) throw new Error('压测持续时间必须大于爬坡时间');
   requestTps = orderGroup.success / steadySeconds;
   metricsAfterLoad = await snapshot();
+  databaseAfterLoad = databaseStatus();
 
   if (scenario === 'S2') await waitForS2Terminal();
   if (process.env.MEASURE_CAPACITY === '1') capacity = await measureLoadedCapacity(firstStart);
-  const deadline = Date.now() + 180000;
-  do {
-    status = databaseStatus();
-    if (status.pending_tasks === 0) break;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  } while (Date.now() < deadline);
+  // 对账前必须等事实、记账任务、Journal 队列与撮合队列全部排空，避免与异步记账争用数据库
+  drain = await waitForFullDrain();
+  status = drain.status;
+  metrics = drain.metrics;
   dealTps = status.deals / steadySeconds;
   bookingStats = databaseBookingStats();
   reconcileText = command(['node', 'loadtest/perf-data.cjs', 'reconcile']);
-  metrics = await snapshot();
   const reconcile = parseReconcile(reconcileText);
 
   const failures = [];
@@ -351,6 +438,9 @@ async function main() {
   if (status.failed_tasks !== 0) failures.push(`failed booking tasks=${status.failed_tasks}`);
   if (status.cancel_residual !== 0) failures.push(`cancel residual=${status.cancel_residual}`);
   if (metrics.pendingBookings !== 0) failures.push(`pending bookings=${metrics.pendingBookings}`);
+  if (metrics.dispatcherRunning !== 1) failures.push('dispatcher not running');
+  if (metrics.dispatcherFailStopped !== 0) failures.push('dispatcher fail-stopped');
+  if (metrics.dispatcherSuspended !== 0) failures.push('dispatcher suspended');
   if (metrics.acceptPureCount !== orderGroup.success) failures.push(`pure accept count=${metrics.acceptPureCount} samples=${orderGroup.success}`);
   if (status.deals > 0 && (metrics.bookingBuyCount !== status.deals || metrics.bookingSellCount !== status.deals)) {
     failures.push(`booking counts=${metrics.bookingBuyCount}/${metrics.bookingSellCount} deals=${status.deals}`);
@@ -360,8 +450,13 @@ async function main() {
     : matchMode === 'striped' && (scenario === 'S1' || scenario === 'S3') ? 1000 : null;
   const pacingTarget = scenario === 'S2' ? targetDealRate > 0 ? targetDealRate * 2 : arrivalRate : arrivalRate;
   const measuredRate = scenario === 'S2' ? dealTps : requestTps;
+  const pureP99 = metricsAfterLoad?.acceptPureP99Ms;
+  if (matchMode === 'striped' && (scenario === 'S1' || scenario === 'S3')
+      && (typeof pureP99 !== 'number' || Number.isNaN(pureP99))) {
+    failures.push('metrics missing acceptPureP99Ms (treated as invalid, not 0)');
+  }
   const pureAcceptancePass = matchMode === 'striped' && (scenario === 'S1' || scenario === 'S3')
-    ? measuredRate >= 1000 && metricsAfterLoad.acceptPureP99Ms < 50 : null;
+    ? measuredRate >= 1000 && typeof pureP99 === 'number' && pureP99 < 50 : null;
   const gaugeBookingP99Ms = Math.max(metrics.bookingBuyP99Ms ?? Infinity, metrics.bookingSellP99Ms ?? Infinity);
   const bookingP99Ms = bookingStats?.p99Ms ?? (Number.isFinite(gaugeBookingP99Ms) ? gaugeBookingP99Ms : null);
   const bookingPass = scenario === 'S2' && targetDealRate > 0
@@ -382,6 +477,7 @@ async function main() {
   const summary = {
     scenario,
     label,
+    mq: { topic: mqTopic, consumerGroup: mqConsumerGroup },
     purpose,
     matchMode,
     threads,
@@ -400,7 +496,9 @@ async function main() {
     metricsAfterLoad,
     metrics,
     capacity,
+    databaseAfterLoad,
     database: status,
+    drain,
     booking: bookingStats,
     reconcile,
     acceptance: acceptanceResult,
@@ -432,6 +530,7 @@ main().catch(async (error) => {
   fs.writeFileSync(path.join(perfDir, `${label}-summary.json`), JSON.stringify({
     scenario,
     label,
+    mq: { topic: mqTopic, consumerGroup: mqConsumerGroup },
     purpose,
     matchMode,
     threads,
@@ -450,7 +549,9 @@ main().catch(async (error) => {
     metricsAfterLoad,
     metrics,
     capacity,
+    databaseAfterLoad,
     database: status,
+    drain,
     booking: bookingStats,
     reconcile: reconcileText,
     acceptance: acceptanceResult,

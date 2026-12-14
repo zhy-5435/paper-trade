@@ -28,9 +28,12 @@ public class MqTestHooks {
     private final AtomicBoolean unknownOnce = new AtomicBoolean(false);
     private final AtomicBoolean notifyDisabledOnce = new AtomicBoolean(false);
     private final AtomicBoolean notifyPaused = new AtomicBoolean();
+    private final AtomicBoolean batchFlushPaused = new AtomicBoolean();
     private final AtomicInteger consumePauseHits = new AtomicInteger();
     private final AtomicInteger notifyPauseHits = new AtomicInteger();
+    private final AtomicInteger batchFlushPauseHits = new AtomicInteger();
     private volatile CountDownLatch notifyResume = new CountDownLatch(1);
+    private volatile CountDownLatch batchFlushResume = new CountDownLatch(1);
 
     public MqTestHooks(MqProperties mqProperties) {
         this.mqProperties = mqProperties;
@@ -114,6 +117,44 @@ public class MqTestHooks {
     public synchronized void resumeNotify() {
         if (notifyPaused.compareAndSet(true, false)) {
             notifyResume.countDown();
+        }
+    }
+
+    public synchronized void pauseBatchFlush() {
+        if (mqProperties.isTestMode() && batchFlushPaused.compareAndSet(false, true)) {
+            batchFlushPauseHits.set(0);
+            batchFlushResume = new CountDownLatch(1);
+            log.warn("[test-mode] 批量记账提交窗口已暂停，制造 ACK 后未提交崩溃窗口");
+        }
+    }
+
+    public boolean isBatchFlushPaused() {
+        return mqProperties.isTestMode() && batchFlushPaused.get();
+    }
+
+    public void awaitBatchGate() throws InterruptedException {
+        CountDownLatch resume;
+        synchronized (this) {
+            if (!isBatchFlushPaused()) {
+                return;
+            }
+            batchFlushPauseHits.incrementAndGet();
+            resume = batchFlushResume;
+        }
+        resume.await();
+    }
+
+    public boolean awaitBatchFlushPaused(long timeoutMs) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (batchFlushPauseHits.get() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(1);
+        }
+        return batchFlushPauseHits.get() > 0;
+    }
+
+    public synchronized void resumeBatchFlush() {
+        if (batchFlushPaused.compareAndSet(true, false)) {
+            batchFlushResume.countDown();
         }
     }
 

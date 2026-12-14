@@ -54,6 +54,20 @@ public class MqTestController {
         return Result.ok("resumed");
     }
 
+    @Operation(summary = "暂停批量记账提交（ACK 已入本地队列、尚未提交的崩溃窗口）")
+    @PostMapping("/pause-batch-flush")
+    public Result<String> pauseBatchFlush() {
+        testHooks.pauseBatchFlush();
+        return Result.ok("paused");
+    }
+
+    @Operation(summary = "恢复批量记账提交")
+    @PostMapping("/resume-batch-flush")
+    public Result<String> resumeBatchFlush() {
+        testHooks.resumeBatchFlush();
+        return Result.ok("resumed");
+    }
+
     @Operation(summary = "下一次 BUY 本地执行器落库后返回 UNKNOWN（模拟 F2 触发回查）")
     @PostMapping("/unknown-once")
     public Result<String> unknownOnce() {

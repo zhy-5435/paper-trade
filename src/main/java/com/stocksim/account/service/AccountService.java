@@ -44,4 +44,12 @@ public interface AccountService {
     void credit(Long userId, BigDecimal amount, String flowNo, String bizNo, List<FundFlow> sink);
 
     void fee(Long userId, BigDecimal amount, String flowNo, String bizNo, List<FundFlow> sink);
+
+    /** A2 合并结算：一次当前读 + 一次条件 UPDATE 完成买入扣款/解冻/佣金，流水口径与分步一致 */
+    void settleBuy(Long userId, BigDecimal amount, BigDecimal unfreezeAmount, BigDecimal fee,
+                   String flowNo, String feeFlowNo, String bizNo, List<FundFlow> sink);
+
+    /** A2 合并结算：一次当前读 + 一次条件 UPDATE 完成卖出入账/费用，流水口径与分步一致 */
+    void settleSell(Long userId, BigDecimal amount, BigDecimal fee,
+                    String flowNo, String feeFlowNo, String bizNo, List<FundFlow> sink);
 }

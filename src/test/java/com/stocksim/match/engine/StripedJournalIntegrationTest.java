@@ -31,6 +31,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -61,6 +62,8 @@ final class M5TestConfig {
         "stocksim.reconcile.enabled=false"
 })
 @EnabledIfSystemProperty(named = "stocksim.m3.it", matches = "true")
+// 该上下文会启动 MQ 消费者、Sweeper 与补偿任务；类结束后必须关闭，否则会持续消费库内挂单和待记账任务，干扰后续门控用例
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StripedJournalIntegrationTest {
 

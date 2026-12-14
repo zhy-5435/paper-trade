@@ -7,6 +7,7 @@ import com.stocksim.common.ErrorCode;
 import com.stocksim.common.TradeCalendar;
 import com.stocksim.common.alarm.AlertNotifier;
 import com.stocksim.common.properties.MatchProperties;
+import com.stocksim.common.properties.PerfProperties;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealBookingTaskMapper;
@@ -48,6 +49,7 @@ public class DealJournal {
     private static final long ACK_TIMEOUT_MS = 1_000;
 
     private final MatchProperties properties;
+    private final PerfProperties perfProperties;
     private final DealRecordMapper dealRecordMapper;
     private final DealBookingTaskMapper bookingTaskMapper;
     private final TradeOrderMapper tradeOrderMapper;
@@ -67,12 +69,14 @@ public class DealJournal {
     private volatile AckSink ackSink = command -> false;
     private volatile Consumer<String> haltHandler = reason -> { };
 
-    public DealJournal(MatchProperties properties, DealRecordMapper dealRecordMapper,
+    public DealJournal(MatchProperties properties, PerfProperties perfProperties,
+                       DealRecordMapper dealRecordMapper,
                        DealBookingTaskMapper bookingTaskMapper, TradeOrderMapper tradeOrderMapper,
                        StockQuoteMapper stockQuoteMapper, TransactionTemplate transactionTemplate,
                        MatchStats stats, JournalDealNotifier notifier, AlertNotifier alertNotifier,
                        ObjectProvider<MatchTestHooks> testHooks) {
         this.properties = properties;
+        this.perfProperties = perfProperties;
         this.dealRecordMapper = dealRecordMapper;
         this.bookingTaskMapper = bookingTaskMapper;
         this.tradeOrderMapper = tradeOrderMapper;
@@ -351,9 +355,19 @@ public class DealJournal {
             orderNos.add(ctx.buyerOrderNo());
             orderNos.add(ctx.sellerOrderNo());
         }
-        for (String orderNo : orderNos) {
-            if (tradeOrderMapper.touchOpenOrder(orderNo) != 1) {
-                throw new BizException(ErrorCode.MATCH_CONFLICT, "订单已终态，成交批次放弃落库: " + orderNo);
+        if (perfProperties.isJournalBatchOpenLock()) {
+            List<String> locked = tradeOrderMapper.lockOpenOrders(orderNos);
+            if (locked.size() != orderNos.size()) {
+                Set<String> lockedSet = new HashSet<>(locked);
+                String missing = orderNos.stream().filter(orderNo -> !lockedSet.contains(orderNo))
+                        .findFirst().orElse("unknown");
+                throw new BizException(ErrorCode.MATCH_CONFLICT, "订单已终态，成交批次放弃落库: " + missing);
+            }
+        } else {
+            for (String orderNo : orderNos) {
+                if (tradeOrderMapper.touchOpenOrder(orderNo) != 1) {
+                    throw new BizException(ErrorCode.MATCH_CONFLICT, "订单已终态，成交批次放弃落库: " + orderNo);
+                }
             }
         }
         if (dealRecordMapper.insertBatch(records) != records.size()) {

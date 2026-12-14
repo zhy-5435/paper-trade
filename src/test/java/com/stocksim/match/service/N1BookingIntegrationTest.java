@@ -35,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "stocksim.match.test-mode=true",
         "stocksim.mq.test-mode=false",
         "stocksim.quote.refresh-interval-ms=3600000",
+        "stocksim.match.sweeper-interval-ms=3600000",
         "stocksim.rate-limit.enabled=false",
         "stocksim.reconcile.enabled=false"
 })

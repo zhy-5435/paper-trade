@@ -77,21 +77,30 @@ class DealMessageProducerTest {
     }
 
     @Test
-    void asyncDealUsesDealTagAndDealNoHashKeyForBothSides() {
+    void asyncDealUsesStockCodeHashKeyByDefault() {
         producer.asyncSendDeal(context());
 
         verify(rocketMQTemplate).asyncSendOrderly(eq("STOCKSIM_DEAL_BOOKING:DEAL"),
-                any(Message.class), eq("D1"), any(SendCallback.class));
+                any(Message.class), eq("600000"), any(SendCallback.class));
         verify(stats).recordBookingSendStarted(eq("D1"), eq(1), org.mockito.ArgumentMatchers.anyLong());
         verify(stats).recordBookingSendStarted(eq("D1"), eq(2), org.mockito.ArgumentMatchers.anyLong());
     }
 
     @Test
-    void syncDealUsesDealTagAndDealNoHashKey() {
+    void asyncDealSupportsDealNoHashKeyFallback() {
+        mqProperties.setDealHashKey("dealNo");
+        producer.asyncSendDeal(context());
+
+        verify(rocketMQTemplate).asyncSendOrderly(eq("STOCKSIM_DEAL_BOOKING:DEAL"),
+                any(Message.class), eq("D1"), any(SendCallback.class));
+    }
+
+    @Test
+    void syncDealUsesStockCodeHashKey() {
         producer.syncSendDeal(context());
 
         verify(rocketMQTemplate).syncSendOrderly(eq("STOCKSIM_DEAL_BOOKING:DEAL"),
-                any(Message.class), eq("D1"));
+                any(Message.class), eq("600000"));
         verify(stats).recordBookingSendFinished(eq("D1"), eq(1), org.mockito.ArgumentMatchers.anyLong());
         verify(stats).recordBookingSendFinished(eq("D1"), eq(2), org.mockito.ArgumentMatchers.anyLong());
     }

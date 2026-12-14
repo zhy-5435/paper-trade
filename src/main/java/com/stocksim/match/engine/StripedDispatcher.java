@@ -218,6 +218,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
         }
         StockMatchWorker worker = command.stockCode() == null ? null : workerFor(command.stockCode());
         if (worker != null && !worker.submit(command)) {
+            stats.matchQueueOfferFailed();
             log.warn("撮合队列已满，命令留待 Sweeper, stripe={}, command={}",
                     worker.stripe(), command.getClass().getSimpleName());
         }

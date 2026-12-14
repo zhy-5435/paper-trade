@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.util.Collection;
 import java.util.List;
 
 @Mapper
@@ -28,9 +29,20 @@ public interface DealBookingTaskMapper extends BaseMapper<DealBookingTask> {
     @Select("SELECT * FROM deal_booking_task WHERE deal_no = #{dealNo}")
     List<DealBookingTask> selectByDealNo(@Param("dealNo") String dealNo);
 
+    @Select("<script>SELECT * FROM deal_booking_task WHERE deal_no IN "
+            + "<foreach collection='dealNos' item='dealNo' open='(' separator=',' close=')'>#{dealNo}</foreach>"
+            + "</script>")
+    List<DealBookingTask> selectByDealNos(@Param("dealNos") Collection<String> dealNos);
+
     @Update("UPDATE deal_booking_task SET status = 2 "
             + "WHERE deal_no = #{dealNo} AND side = #{side} AND status <> 2")
     int markBooked(@Param("dealNo") String dealNo, @Param("side") int side);
+
+    @Update("<script>UPDATE deal_booking_task SET status = 2 WHERE status = 1 AND (deal_no, side) IN "
+            + "<foreach collection='tasks' item='t' open='(' separator=',' close=')'>"
+            + "(#{t.dealNo}, #{t.side})</foreach>"
+            + "</script>")
+    int markBookedBatch(@Param("tasks") List<DealBookingTask> tasks);
 
     @Update("UPDATE deal_booking_task SET attempt_count = attempt_count + 1, "
             + "last_error = #{reason}, last_attempt_time = NOW(3) "

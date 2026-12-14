@@ -12,6 +12,7 @@ import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
 import com.stocksim.stock.event.QuoteChangedEvent;
 import com.stocksim.stock.cache.AuthoritativeQuoteCache;
+import com.stocksim.stock.cache.QuoteReadCache;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,7 +62,7 @@ class QuoteServiceImplCacheTest {
         authoritativeCache = new AuthoritativeQuoteCache();
         service = new QuoteServiceImpl(stockInfoMapper, stockQuoteMapper,
                 new QuoteProperties(), new TradeProperties(), cacheClient, new CacheProperties(),
-                authoritativeCache, eventPublisher);
+                authoritativeCache, new QuoteReadCache(new QuoteProperties()), eventPublisher);
     }
 
     private StockQuote quote() {
@@ -133,6 +134,24 @@ class QuoteServiceImplCacheTest {
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode())
                 .isEqualTo(ErrorCode.PARAM_ERROR);
+    }
+
+    @Test
+    void 批量行情命中本地读缓存后仅缺失代码回源() {
+        when(stockQuoteMapper.selectList(any())).thenReturn(List.of(quote()));
+
+        List<QuoteResponse> first = service.batchQuotes(List.of(CODE, CODE));
+        List<QuoteResponse> second = service.batchQuotes(List.of(CODE));
+
+        assertThat(first).extracting(QuoteResponse::stockCode).containsExactly(CODE);
+        assertThat(second).extracting(QuoteResponse::stockCode).containsExactly(CODE);
+        verify(stockQuoteMapper, times(1)).selectList(any());
+
+        // 新增未缓存代码触发一次回源，已缓存代码仍从本地读缓存返回
+        when(stockQuoteMapper.selectList(any())).thenReturn(List.of());
+        List<QuoteResponse> third = service.batchQuotes(List.of(CODE, "000001"));
+        assertThat(third).extracting(QuoteResponse::stockCode).containsExactly(CODE);
+        verify(stockQuoteMapper, times(2)).selectList(any());
     }
 
     @Test

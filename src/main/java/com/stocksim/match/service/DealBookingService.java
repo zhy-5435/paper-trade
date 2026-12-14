@@ -8,9 +8,11 @@ import com.stocksim.account.service.AccountService;
 import com.stocksim.common.Amounts;
 import com.stocksim.common.BizNoGenerator;
 import com.stocksim.common.BookingInvariantException;
+import com.stocksim.common.properties.PerfProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealOrderDaily;
 import com.stocksim.match.mapper.DealOrderDailyMapper;
+import com.stocksim.order.entity.OrderStatusLog;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
 import com.stocksim.order.service.OrderService;
@@ -44,12 +46,13 @@ public class DealBookingService {
     private final PositionService positionService;
     private final FeeCalculator feeCalculator;
     private final DealBookingTaskService bookingTaskService;
+    private final PerfProperties perfProperties;
 
     public DealBookingService(TradeOrderMapper tradeOrderMapper, DealOrderDailyMapper dealOrderDailyMapper,
                               FundFlowMapper fundFlowMapper, PositionFlowMapper positionFlowMapper,
                               OrderService orderService, AccountService accountService,
                               PositionService positionService, FeeCalculator feeCalculator,
-                              DealBookingTaskService bookingTaskService) {
+                              DealBookingTaskService bookingTaskService, PerfProperties perfProperties) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.dealOrderDailyMapper = dealOrderDailyMapper;
         this.fundFlowMapper = fundFlowMapper;
@@ -59,6 +62,7 @@ public class DealBookingService {
         this.positionService = positionService;
         this.feeCalculator = feeCalculator;
         this.bookingTaskService = bookingTaskService;
+        this.perfProperties = perfProperties;
     }
 
     /** 异步买方消费入口（T3b）：幂等前置 → requireOpenOrder → 单侧记账 */
@@ -89,6 +93,16 @@ public class DealBookingService {
     }
 
     /**
+     * 当前读幂等判定：并发重复投递时另一事务可能已提交本侧流水，REPEATABLE READ 快照看不到，
+     * 需加锁读最新已提交状态；用于保存点回滚后确认失败是否只是重复记账。
+     */
+    public boolean alreadyBookedNow(String dealNo, boolean buy) {
+        String flowNo = buy ? BizNoGenerator.buyDealFund(dealNo) : BizNoGenerator.sellDealFund(dealNo);
+        return fundFlowMapper.selectCount(
+                new LambdaQueryWrapper<FundFlow>().eq(FundFlow::getFlowNo, flowNo).last("FOR UPDATE")) > 0;
+    }
+
+    /**
      * 买方单侧记账（调用方事务内）：扣款 B5 + 佣金 B7 + 增仓 B1 + 订单 CAS + 日汇总。
      * 佣金按整单口径（FUN-01）：分笔按累计成交金额费率结算，全部成交的末笔补足最低佣金，
      * 与下单冻结的整单预估佣金一致，避免分笔各收 5 元击穿冻结。
@@ -107,6 +121,13 @@ public class DealBookingService {
      */
     public void bookBuy(DealContext ctx, TradeOrder buy, List<FundFlow> fundFlows,
                         List<PositionFlow> positionFlows) {
+        bookBuy(ctx, buy, fundFlows, positionFlows, null, null);
+    }
+
+    /** 批次 B：状态日志与日汇总增量收集到入参，由批次事务统一多值落库；sink 为空时即时落库 */
+    public void bookBuy(DealContext ctx, TradeOrder buy, List<FundFlow> fundFlows,
+                        List<PositionFlow> positionFlows, List<OrderStatusLog> statusLogs,
+                        List<DealOrderDaily> dailyDeltas) {
         long qty = ctx.dealQty();
         long remainBefore = buy.getEntrustQty() - buy.getMatchedQty();
         if (remainBefore < qty) {
@@ -118,16 +139,22 @@ public class DealBookingService {
                 ? feeCalculator.commission(cumAmount)
                 : feeCalculator.proportionalCommission(cumAmount));
         BigDecimal unfreeze = buyUnfreeze(buy, qty);
-        accountService.deduct(ctx.buyerUserId(), amount, unfreeze,
-                BizNoGenerator.buyDealFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
-        if (commission.signum() > 0) {
-            accountService.fee(ctx.buyerUserId(), commission,
-                    BizNoGenerator.buyFeeFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
+        if (perfProperties.isMergedAccountSettlement()) {
+            accountService.settleBuy(ctx.buyerUserId(), amount, unfreeze, commission,
+                    BizNoGenerator.buyDealFund(ctx.dealNo()), BizNoGenerator.buyFeeFund(ctx.dealNo()),
+                    ctx.dealNo(), fundFlows);
+        } else {
+            accountService.deduct(ctx.buyerUserId(), amount, unfreeze,
+                    BizNoGenerator.buyDealFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
+            if (commission.signum() > 0) {
+                accountService.fee(ctx.buyerUserId(), commission,
+                        BizNoGenerator.buyFeeFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
+            }
         }
         positionService.addOnBuy(ctx.buyerUserId(), ctx.stockCode(), qty, buy.getTradeDate(), amount, commission,
                 ctx.dealPrice(), BizNoGenerator.buyPosition(ctx.dealNo()), ctx.dealNo(), positionFlows);
-        transitOrder(buy, qty, amount, commission, unfreeze, true);
-        accumulateDaily(buy, qty, amount, commission);
+        transitOrder(buy, qty, amount, commission, unfreeze, true, statusLogs);
+        accumulateDaily(buy, qty, amount, commission, dailyDeltas);
     }
 
     /**
@@ -145,6 +172,13 @@ public class DealBookingService {
     /** 卖方记账主体（不落流水、不置任务）：口径同 bookSell(ctx, sell) */
     public void bookSell(DealContext ctx, TradeOrder sell, List<FundFlow> fundFlows,
                          List<PositionFlow> positionFlows) {
+        bookSell(ctx, sell, fundFlows, positionFlows, null, null);
+    }
+
+    /** 批次 B：口径同 bookBuy 的 sink 重载 */
+    public void bookSell(DealContext ctx, TradeOrder sell, List<FundFlow> fundFlows,
+                         List<PositionFlow> positionFlows, List<OrderStatusLog> statusLogs,
+                         List<DealOrderDaily> dailyDeltas) {
         long qty = ctx.dealQty();
         long remainBefore = sell.getEntrustQty() - sell.getMatchedQty();
         if (remainBefore < qty) {
@@ -156,16 +190,22 @@ public class DealBookingService {
                 ? feeCalculator.sellFee(cumAmount)
                 : feeCalculator.proportionalCommission(cumAmount).add(feeCalculator.stampTax(cumAmount)));
         // 统一按 账户 → 持仓 顺序加锁，与买方一致，避免同用户买卖并发时锁序反转
-        accountService.credit(ctx.sellerUserId(), amount,
-                BizNoGenerator.sellDealFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
-        if (sellFee.signum() > 0) {
-            accountService.fee(ctx.sellerUserId(), sellFee,
-                    BizNoGenerator.sellFeeFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
+        if (perfProperties.isMergedAccountSettlement()) {
+            accountService.settleSell(ctx.sellerUserId(), amount, sellFee,
+                    BizNoGenerator.sellDealFund(ctx.dealNo()), BizNoGenerator.sellFeeFund(ctx.dealNo()),
+                    ctx.dealNo(), fundFlows);
+        } else {
+            accountService.credit(ctx.sellerUserId(), amount,
+                    BizNoGenerator.sellDealFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
+            if (sellFee.signum() > 0) {
+                accountService.fee(ctx.sellerUserId(), sellFee,
+                        BizNoGenerator.sellFeeFund(ctx.dealNo()), ctx.dealNo(), fundFlows);
+            }
         }
         positionService.reduceOnSell(ctx.sellerUserId(), ctx.stockCode(), qty, ctx.dealPrice(),
                 BizNoGenerator.sellPosition(ctx.dealNo()), ctx.dealNo(), positionFlows);
-        transitOrder(sell, qty, amount, sellFee, BigDecimal.ZERO, false);
-        accumulateDaily(sell, qty, amount, sellFee);
+        transitOrder(sell, qty, amount, sellFee, BigDecimal.ZERO, false, statusLogs);
+        accumulateDaily(sell, qty, amount, sellFee, dailyDeltas);
     }
 
     /** 多值 INSERT 落资金/持仓流水（调用方事务内） */
@@ -205,11 +245,16 @@ public class DealBookingService {
     }
 
     private void transitOrder(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee,
-                              BigDecimal unfreeze, boolean buy) {
-        orderService.bookTransit(order, qty, amount, fee, unfreeze, buy);
+                              BigDecimal unfreeze, boolean buy, List<OrderStatusLog> statusLogs) {
+        if (statusLogs == null) {
+            orderService.bookTransit(order, qty, amount, fee, unfreeze, buy);
+        } else {
+            orderService.bookTransit(order, qty, amount, fee, unfreeze, buy, statusLogs);
+        }
     }
 
-    private void accumulateDaily(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee) {
+    private void accumulateDaily(TradeOrder order, long qty, BigDecimal amount, BigDecimal fee,
+                                 List<DealOrderDaily> dailyDeltas) {
         DealOrderDaily daily = new DealOrderDaily();
         daily.setId(IdWorker.getId());
         daily.setTradeDate(order.getTradeDate());
@@ -218,6 +263,10 @@ public class DealBookingService {
         daily.setDealQty(qty);
         daily.setDealAmount(amount);
         daily.setFeeAmount(fee);
-        dealOrderDailyMapper.accumulate(daily);
+        if (dailyDeltas != null) {
+            dailyDeltas.add(daily);
+        } else {
+            dealOrderDailyMapper.accumulate(daily);
+        }
     }
 }

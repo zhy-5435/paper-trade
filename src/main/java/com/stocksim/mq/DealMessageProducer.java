@@ -80,6 +80,7 @@ public class DealMessageProducer {
 
                 @Override
                 public void onException(Throwable e) {
+                    stats.bookingSendFailed();
                     log.warn("成交通知发送失败(F2)，记账任务补偿兜底, dealNo={}, side={}",
                             ctx.dealNo(), buy ? "BUY" : "SELL", e);
                 }
@@ -89,7 +90,12 @@ public class DealMessageProducer {
         }
     }
 
-    /** N2：striped 统一成交消息，一笔成交只发一条，按 dealNo 串行，双侧在同一消费事务内记账 */
+    /** 批次 B：统一 DEAL 消息分区键，默认按 stockCode 保证同股票顺序；回退前必须排空旧消息 */
+    private String dealHashKey(DealContext ctx) {
+        return "dealNo".equalsIgnoreCase(mqProperties.getDealHashKey()) ? ctx.dealNo() : ctx.stockCode();
+    }
+
+    /** N2：striped 统一成交消息，一笔成交只发一条，双侧在同一消费事务内记账 */
     public void asyncSendDeal(DealContext ctx) {
         String destination = mqProperties.getTopic() + ":" + mqProperties.getDealTag();
         Message<DealBookingMessage> message = MessageBuilder.withPayload(DealBookingMessage.from(ctx))
@@ -99,7 +105,7 @@ public class DealMessageProducer {
         stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_BUY, sendStarted);
         stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_SELL, sendStarted);
         try {
-            rocketMQTemplate.asyncSendOrderly(destination, message, ctx.dealNo(), new SendCallback() {
+            rocketMQTemplate.asyncSendOrderly(destination, message, dealHashKey(ctx), new SendCallback() {
                 @Override
                 public void onSuccess(SendResult sendResult) {
                     log.debug("统一成交通知发送成功, dealNo={}", ctx.dealNo());
@@ -107,6 +113,7 @@ public class DealMessageProducer {
 
                 @Override
                 public void onException(Throwable e) {
+                    stats.bookingSendFailed();
                     log.warn("统一成交通知发送失败(F2)，记账任务补偿兜底, dealNo={}", ctx.dealNo(), e);
                 }
             });
@@ -126,7 +133,10 @@ public class DealMessageProducer {
         stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_BUY, sendStarted);
         stats.recordBookingSendStarted(ctx.dealNo(), DealBookingTask.SIDE_SELL, sendStarted);
         try {
-            rocketMQTemplate.syncSendOrderly(destination, message, ctx.dealNo());
+            rocketMQTemplate.syncSendOrderly(destination, message, dealHashKey(ctx));
+        } catch (RuntimeException e) {
+            stats.bookingSendFailed();
+            throw e;
         } finally {
             stats.recordBookingSendFinished(ctx.dealNo(), DealBookingTask.SIDE_BUY, sendStarted);
             stats.recordBookingSendFinished(ctx.dealNo(), DealBookingTask.SIDE_SELL, sendStarted);

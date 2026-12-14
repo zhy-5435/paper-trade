@@ -9,12 +9,15 @@ import com.stocksim.common.TradeCalendar;
 import com.stocksim.common.cache.CacheKeys;
 import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.properties.CacheProperties;
+import com.stocksim.common.properties.StockProperties;
+import com.stocksim.stock.cache.StockLocalCache;
 import com.stocksim.stock.dto.CreateStockRequest;
 import com.stocksim.stock.dto.StockResponse;
 import com.stocksim.stock.dto.UpdateStockRequest;
 import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
 import com.stocksim.stock.event.QuoteChangedEvent;
+import com.stocksim.stock.event.StockChangedEvent;
 import com.stocksim.stock.event.StockStatusChangedEvent;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
@@ -38,15 +41,20 @@ public class StockServiceImpl implements StockService {
     private final StockQuoteMapper stockQuoteMapper;
     private final RedisCacheClient cacheClient;
     private final CacheProperties cacheProperties;
+    private final StockProperties stockProperties;
+    private final StockLocalCache localCache;
     private final ApplicationEventPublisher eventPublisher;
 
     public StockServiceImpl(StockInfoMapper stockInfoMapper, StockQuoteMapper stockQuoteMapper,
                             RedisCacheClient cacheClient, CacheProperties cacheProperties,
+                            StockProperties stockProperties, StockLocalCache localCache,
                             ApplicationEventPublisher eventPublisher) {
         this.stockInfoMapper = stockInfoMapper;
         this.stockQuoteMapper = stockQuoteMapper;
         this.cacheClient = cacheClient;
         this.cacheProperties = cacheProperties;
+        this.stockProperties = stockProperties;
+        this.localCache = localCache;
         this.eventPublisher = eventPublisher;
     }
 
@@ -61,6 +69,13 @@ public class StockServiceImpl implements StockService {
 
     @Override
     public StockResponse getStock(String stockCode) {
+        if (stockProperties.getLocalCache().isEnabled()) {
+            StockResponse cached = localCache.get(stockCode);
+            if (cached != null) {
+                return cached;
+            }
+            throw new BizException(ErrorCode.PARAM_ERROR, "股票不存在");
+        }
         if (cacheClient.bloomDefinitelyAbsent(CacheKeys.BLOOM_STOCK, stockCode)) {
             throw new BizException(ErrorCode.PARAM_ERROR, "股票不存在");
         }
@@ -102,6 +117,7 @@ public class StockServiceImpl implements StockService {
         cacheClient.bloomAdd(CacheKeys.BLOOM_STOCK, stock.getStockCode());
         eventPublisher.publishEvent(new QuoteChangedEvent(stock.getStockCode()));
         eventPublisher.publishEvent(new StockStatusChangedEvent(stock.getStockCode(), stock.getStatus()));
+        eventPublisher.publishEvent(new StockChangedEvent(stock.getStockCode()));
         return toResponse(stock);
     }
 
@@ -123,6 +139,7 @@ public class StockServiceImpl implements StockService {
         }
         cacheClient.evictDelayedDouble(CacheKeys.stock(request.stockCode()),
                 cacheProperties.getDelayedDoubleDeleteMs());
+        eventPublisher.publishEvent(new StockChangedEvent(request.stockCode()));
         if (request.priceLimitRatio() != null
                 && request.priceLimitRatio().compareTo(stock.getPriceLimitRatio()) != 0) {
             recomputeLimitPrices(request.stockCode(), request.priceLimitRatio());
@@ -150,6 +167,7 @@ public class StockServiceImpl implements StockService {
         cacheClient.evictDelayedDouble(CacheKeys.stock(stockCode),
                 cacheProperties.getDelayedDoubleDeleteMs());
         eventPublisher.publishEvent(new StockStatusChangedEvent(stockCode, status));
+        eventPublisher.publishEvent(new StockChangedEvent(stockCode));
     }
 
     private void initQuote(StockInfo stock) {

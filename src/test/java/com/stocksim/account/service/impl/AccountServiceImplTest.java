@@ -393,6 +393,120 @@ class AccountServiceImplTest {
     }
 
     @Test
+    void 买入合并结算_一次条件更新并写扣款与手续费流水() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("100000.00", "2005.00"));
+        when(userAccountMapper.settleBuyForBooking(2L, new BigDecimal("980.00"), new BigDecimal("1002.50"),
+                new BigDecimal("5.00"))).thenReturn(1);
+
+        List<FundFlow> sink = new java.util.ArrayList<>();
+        accountService.settleBuy(2L, new BigDecimal("980.00"), new BigDecimal("1002.50"), new BigDecimal("5.00"),
+                "D1B5", "D1B7", "D1", sink);
+
+        verify(userAccountMapper).settleBuyForBooking(2L, new BigDecimal("980.00"), new BigDecimal("1002.50"),
+                new BigDecimal("5.00"));
+        verify(userAccountMapper, never()).updateById(any(UserAccount.class));
+        assertThat(sink).hasSize(2);
+        FundFlow deduct = sink.get(0);
+        assertThat(deduct.getFlowType()).isEqualTo(5);
+        assertThat(deduct.getChangeBalance()).isEqualByComparingTo("-980.00");
+        assertThat(deduct.getChangeFrozen()).isEqualByComparingTo("-1002.50");
+        assertThat(deduct.getBalanceBefore()).isEqualByComparingTo("100000.00");
+        assertThat(deduct.getBalanceAfter()).isEqualByComparingTo("99020.00");
+        assertThat(deduct.getFrozenBefore()).isEqualByComparingTo("2005.00");
+        assertThat(deduct.getFrozenAfter()).isEqualByComparingTo("1002.50");
+        FundFlow feeFlow = sink.get(1);
+        assertThat(feeFlow.getFlowType()).isEqualTo(7);
+        assertThat(feeFlow.getChangeBalance()).isEqualByComparingTo("-5.00");
+        assertThat(feeFlow.getBalanceBefore()).isEqualByComparingTo("99020.00");
+        assertThat(feeFlow.getBalanceAfter()).isEqualByComparingTo("99015.00");
+        assertThat(feeFlow.getFrozenBefore()).isEqualByComparingTo("1002.50");
+    }
+
+    @Test
+    void 买入合并结算_零手续费只写扣款流水() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("10000.00", "1000.00"));
+        when(userAccountMapper.settleBuyForBooking(2L, new BigDecimal("500.00"), new BigDecimal("1000.00"),
+                BigDecimal.ZERO)).thenReturn(1);
+
+        List<FundFlow> sink = new java.util.ArrayList<>();
+        accountService.settleBuy(2L, new BigDecimal("500.00"), new BigDecimal("1000.00"), BigDecimal.ZERO,
+                "D1B5", "D1B7", "D1", sink);
+
+        assertThat(sink).hasSize(1);
+        assertThat(sink.get(0).getFlowType()).isEqualTo(5);
+        assertThat(sink.get(0).getBalanceAfter()).isEqualByComparingTo("9500.00");
+        assertThat(sink.get(0).getFrozenAfter()).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void 买入合并结算条件更新0行_5001() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("100.00", "10.00"));
+        when(userAccountMapper.settleBuyForBooking(2L, new BigDecimal("200.00"), new BigDecimal("10.00"),
+                new BigDecimal("5.00"))).thenReturn(0);
+        when(userAccountMapper.selectOne(any())).thenReturn(account("100.00", "10.00"));
+
+        List<FundFlow> sink = new java.util.ArrayList<>();
+        assertThatThrownBy(() -> accountService.settleBuy(2L, new BigDecimal("200.00"), new BigDecimal("10.00"),
+                new BigDecimal("5.00"), "D1B5", "D1B7", "D1", sink))
+                .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
+        assertThat(sink).isEmpty();
+    }
+
+    @Test
+    void 卖出合并结算_一次条件更新并写入账与手续费流水() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("0.00", "0.00"));
+        when(userAccountMapper.settleSellForBooking(2L, new BigDecimal("984.50"), new BigDecimal("5.00")))
+                .thenReturn(1);
+
+        List<FundFlow> sink = new java.util.ArrayList<>();
+        accountService.settleSell(2L, new BigDecimal("984.50"), new BigDecimal("5.00"),
+                "D1S6", "D1S7", "D1", sink);
+
+        verify(userAccountMapper).settleSellForBooking(2L, new BigDecimal("984.50"), new BigDecimal("5.00"));
+        verify(userAccountMapper, never()).creditForBooking(anyLong(), any());
+        assertThat(sink).hasSize(2);
+        FundFlow credit = sink.get(0);
+        assertThat(credit.getFlowType()).isEqualTo(6);
+        assertThat(credit.getChangeBalance()).isEqualByComparingTo("984.50");
+        assertThat(credit.getBalanceAfter()).isEqualByComparingTo("984.50");
+        FundFlow feeFlow = sink.get(1);
+        assertThat(feeFlow.getFlowType()).isEqualTo(7);
+        assertThat(feeFlow.getChangeBalance()).isEqualByComparingTo("-5.00");
+        assertThat(feeFlow.getBalanceBefore()).isEqualByComparingTo("984.50");
+        assertThat(feeFlow.getBalanceAfter()).isEqualByComparingTo("979.50");
+    }
+
+    @Test
+    void 卖出合并结算_零手续费走入账条件更新且只写一条流水() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("0.00", "0.00"));
+        when(userAccountMapper.creditForBooking(2L, new BigDecimal("500.00"))).thenReturn(1);
+
+        List<FundFlow> sink = new java.util.ArrayList<>();
+        accountService.settleSell(2L, new BigDecimal("500.00"), BigDecimal.ZERO, "D1S6", "D1S7", "D1", sink);
+
+        verify(userAccountMapper).creditForBooking(2L, new BigDecimal("500.00"));
+        verify(userAccountMapper, never()).settleSellForBooking(anyLong(), any(), any());
+        assertThat(sink).hasSize(1);
+        assertThat(sink.get(0).getFlowType()).isEqualTo(6);
+    }
+
+    @Test
+    void 卖出合并结算条件更新0行_5001() {
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(account("0.00", "100.00"));
+        when(userAccountMapper.settleSellForBooking(2L, new BigDecimal("50.00"), new BigDecimal("100.00")))
+                .thenReturn(0);
+        when(userAccountMapper.selectOne(any())).thenReturn(account("0.00", "100.00"));
+
+        List<FundFlow> sink = new java.util.ArrayList<>();
+        assertThatThrownBy(() -> accountService.settleSell(2L, new BigDecimal("50.00"), new BigDecimal("100.00"),
+                "D1S6", "D1S7", "D1", sink))
+                .isInstanceOfSatisfying(com.stocksim.common.BookingInvariantException.class,
+                        e -> assertThat(e.getErrorCode().getCode()).isEqualTo(5001));
+        assertThat(sink).isEmpty();
+    }
+
+    @Test
     void 账户锁超时_5001且不开事务() throws InterruptedException {
         Lock held = mock(Lock.class);
         when(held.tryLock(3, TimeUnit.SECONDS)).thenReturn(false);

@@ -69,7 +69,9 @@ def scenario = vars.get('SCENARIO')
 def seq = (vars.get('SEQ') ?: '0') as int + 1
 vars.put('SEQ', seq.toString())
 def driverNo = ctx.getThreadNum() + 1
-def userNo = driverNo
+// G3 提高并发：线程数可超过压测用户数，按用户数取模复用（requestId 含 driverNo 保证幂等键唯一）
+def userCount = (vars.get('USERS') ?: '200') as int
+def userNo = ((driverNo - 1) % userCount) + 1
 def requestId = null
 if (scenario == 'S2') {
   def pairSeq = (vars.get('S2_PAIR_SEQ') ?: '0') as int
@@ -120,7 +122,7 @@ if (scenario == 'S2') {
 vars.put('STOCK', stock[0])
 vars.put('DIRECTION', buy ? '1' : '2')
 vars.put('PRICE', buy ? stock[1] : stock[2])
-if (scenario != 'S2') requestId = 'RP-M0-' + scenario + '-' + vars.get('USERNAME') + '-' + seq
+if (scenario != 'S2') requestId = 'RP-M0-' + scenario + '-' + driverNo + '-' + seq
 vars.put('REQUEST_ID', requestId)
 def doOrder = true
 if (scenario == 'S4') {
@@ -221,6 +223,7 @@ const jmx = `<?xml version="1.0" encoding="UTF-8"?>
         <collectionProp name="Arguments.arguments">
           <elementProp name="SCENARIO" elementType="Argument"><stringProp name="Argument.value">${scenario}</stringProp><stringProp name="Argument.name">SCENARIO</stringProp></elementProp>
           <elementProp name="THREADS" elementType="Argument"><stringProp name="Argument.value">${threads}</stringProp><stringProp name="Argument.name">THREADS</stringProp></elementProp>
+          <elementProp name="USERS" elementType="Argument"><stringProp name="Argument.value">${users.length}</stringProp><stringProp name="Argument.name">USERS</stringProp></elementProp>
           <elementProp name="DURATION" elementType="Argument"><stringProp name="Argument.value">${duration}</stringProp><stringProp name="Argument.name">DURATION</stringProp></elementProp>
           <elementProp name="RAMP_TIME" elementType="Argument"><stringProp name="Argument.value">${rampTime}</stringProp><stringProp name="Argument.name">RAMP_TIME</stringProp></elementProp>
           <elementProp name="DO_ORDER" elementType="Argument"><stringProp name="Argument.value">true</stringProp><stringProp name="Argument.name">DO_ORDER</stringProp></elementProp>

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -38,6 +39,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "stocksim.mq.test-mode=false"
 })
 @EnabledIfSystemProperty(named = "stocksim.mq.it", matches = "true")
+// 该上下文会启动 legacy 消费者与补偿任务；类结束后关闭，避免驻留消费/补偿干扰同 JVM 的其他门控用例
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class MqAsyncBookingIntegrationTest {
 
     private static final String RUN = java.util.UUID.randomUUID().toString();

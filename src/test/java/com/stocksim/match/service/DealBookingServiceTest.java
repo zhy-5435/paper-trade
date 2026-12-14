@@ -4,6 +4,7 @@ import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
+import com.stocksim.common.properties.PerfProperties;
 import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealOrderDaily;
@@ -68,7 +69,7 @@ class DealBookingServiceTest {
     void setUp() {
         service = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper, fundFlowMapper, positionFlowMapper,
                 orderService, accountService, positionService, new FeeCalculator(new TradeProperties()),
-                bookingTaskService);
+                bookingTaskService, new PerfProperties());
         lenient().when(fundFlowMapper.selectCount(any())).thenReturn(0L);
         lenient().when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new TradeOrder());

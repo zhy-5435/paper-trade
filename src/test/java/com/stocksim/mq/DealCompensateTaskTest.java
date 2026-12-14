@@ -3,6 +3,7 @@ package com.stocksim.mq;
 import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.common.properties.MqProperties;
 import com.stocksim.match.engine.DealContext;
+import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealRecordMapper;
@@ -39,6 +40,8 @@ class DealCompensateTaskTest {
     private DealBookingTaskService taskService;
     @Mock
     private DealMessageProducer producer;
+    @Mock
+    private MatchStats stats;
 
     private DealCompensateTask task;
     private MatchProperties matchProperties;
@@ -48,7 +51,7 @@ class DealCompensateTaskTest {
         matchProperties = new MatchProperties();
         matchProperties.setEngine("legacy");
         task = new DealCompensateTask(dealRecordMapper, bookingService, taskService, producer, new MqProperties(),
-                matchProperties);
+                matchProperties, stats);
     }
 
     private DealRecord record(String dealNo) {

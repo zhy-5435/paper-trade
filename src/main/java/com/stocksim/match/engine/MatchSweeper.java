@@ -39,19 +39,21 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
     private final DealRecordMapper dealRecordMapper;
     private final MatchDispatcher dispatcher;
     private final MatchProperties properties;
+    private final MatchStats stats;
     private final Map<LocalDate, Long> cursors = new HashMap<>();
     private int dateIndex;
     private volatile boolean ready;
 
     public MatchSweeper(TradeOrderMapper tradeOrderMapper, StockQuoteMapper stockQuoteMapper,
                         SettlementBatchMapper settlementBatchMapper, DealRecordMapper dealRecordMapper,
-                        MatchDispatcher dispatcher, MatchProperties properties) {
+                        MatchDispatcher dispatcher, MatchProperties properties, MatchStats stats) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.stockQuoteMapper = stockQuoteMapper;
         this.settlementBatchMapper = settlementBatchMapper;
         this.dealRecordMapper = dealRecordMapper;
         this.dispatcher = dispatcher;
         this.properties = properties;
+        this.stats = stats;
     }
 
     @Override
@@ -108,6 +110,7 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
             triggered += dispatchByStock(candidates);
         }
         dateIndex = (dateIndex + Math.max(examined, 1)) % dates.size();
+        stats.sweeperTriggered(triggered);
         if (scanned > 0) {
             log.debug("撮合兜底完成: 扫描 {} 笔, 触发 {} 条命令, 游标日期数 {}", scanned, triggered, cursors.size());
         }

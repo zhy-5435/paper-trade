@@ -37,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "stocksim.match.test-mode=true",
         "stocksim.mq.test-mode=false",
         "stocksim.quote.refresh-interval-ms=3600000",
+        "stocksim.match.sweeper-interval-ms=3600000",
         "stocksim.rate-limit.enabled=false",
         "stocksim.reconcile.enabled=false"
 })
@@ -213,18 +214,62 @@ class N2MergedBookingIntegrationTest {
                 for (Future<Void> future : futures) {
                     future.get(20, TimeUnit.SECONDS);
                 }
-                assertThat(taskStatus(first.dealNo(), DealBookingTask.SIDE_BUY))
-                        .isEqualTo(DealBookingTask.STATUS_BOOKED);
-                assertThat(taskStatus(first.dealNo(), DealBookingTask.SIDE_SELL))
-                        .isEqualTo(DealBookingTask.STATUS_BOOKED);
-                assertThat(taskStatus(second.dealNo(), DealBookingTask.SIDE_BUY))
-                        .isEqualTo(DealBookingTask.STATUS_BOOKED);
-                assertThat(taskStatus(second.dealNo(), DealBookingTask.SIDE_SELL))
-                        .isEqualTo(DealBookingTask.STATUS_BOOKED);
+                assertBothBooked(first.dealNo(), second.dealNo());
+                assertBothBooked(second.dealNo(), first.dealNo());
             }
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    private void assertBothBooked(String dealNo, String otherDealNo) {
+        Integer buy = taskStatus(dealNo, DealBookingTask.SIDE_BUY);
+        Integer sell = taskStatus(dealNo, DealBookingTask.SIDE_SELL);
+        if (Integer.valueOf(DealBookingTask.STATUS_BOOKED).equals(buy)
+                && Integer.valueOf(DealBookingTask.STATUS_BOOKED).equals(sell)) {
+            return;
+        }
+        throw new AssertionError("双侧未记账 dealNo=" + dealNo + " buy=" + buy + " sell=" + sell
+                + "\ntasks=" + jdbc.queryForList("SELECT deal_no,side,status,attempt_count,last_error"
+                        + " FROM deal_booking_task WHERE deal_no IN (?,?)", dealNo, otherDealNo)
+                + "\nflows=" + jdbc.queryForList("SELECT biz_no,flow_no,user_id,change_balance"
+                        + " FROM fund_flow WHERE biz_no IN (?,?)", dealNo, otherDealNo)
+                + "\naccounts=" + jdbc.queryForList("SELECT user_id,balance,frozen_amount,version"
+                        + " FROM user_account WHERE user_id IN (?,?)", buyer, seller)
+                + "\npositions=" + jdbc.queryForList("SELECT user_id,total_qty,frozen_qty,version"
+                        + " FROM user_position WHERE user_id IN (?,?) AND stock_code=?", buyer, seller, stock)
+                + "\norders=" + jdbc.queryForList("SELECT order_no,user_id,direction,status,matched_qty,"
+                        + "frozen_amount,frozen_qty,version FROM trade_order WHERE user_id IN (?,?) AND stock_code=?",
+                        buyer, seller, stock));
+    }
+
+    @Test
+    void concurrentDuplicateDeliveryBooksOnceAndStaysIdempotent() throws Exception {
+        DealContext ctx = deal("9.90");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Void>> futures = new ArrayList<>(2);
+            for (int i = 0; i < 2; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    mergedService.bookBoth(ctx);
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<Void> future : futures) {
+                future.get(20, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(taskStatus(ctx.dealNo(), DealBookingTask.SIDE_BUY)).isEqualTo(DealBookingTask.STATUS_BOOKED);
+        assertThat(taskStatus(ctx.dealNo(), DealBookingTask.SIDE_SELL)).isEqualTo(DealBookingTask.STATUS_BOOKED);
+        assertThat(fundFlowCount(ctx.dealNo(), "%")).isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM position_flow WHERE biz_no=?", Long.class,
+                ctx.dealNo())).isEqualTo(2);
     }
 
     private DealContext deal(String price) {
