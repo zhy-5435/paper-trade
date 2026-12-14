@@ -111,7 +111,7 @@ onUnmounted(() => {
   if (clockTimer) window.clearInterval(clockTimer)
 })
 
-usePolling(() => accountStore.refresh(true), { interval: 7000, delay: 7000 })
+usePolling(() => accountStore.refresh(true, 5000), { interval: 7000, delay: 7000 })
 </script>
 
 <template>

@@ -1,19 +1,27 @@
 package com.stocksim.order.service;
 
 import com.stocksim.common.PageResult;
+import com.stocksim.order.dto.BatchOrderResult;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
+import com.stocksim.order.entity.OrderStatusLog;
 import com.stocksim.order.entity.TradeOrder;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 public interface OrderService {
 
     OrderResponse createOrder(Long userId, CreateOrderRequest request);
 
+    List<BatchOrderResult> createOrders(Long userId, List<CreateOrderRequest> requests);
+
     PageResult<OrderResponse> listOrders(Long userId, long page, long size, Integer status,
                                          LocalDateTime startTime, LocalDateTime endTime);
+
+    /** 未成交列表（status IN (1,2)，时间倒序，限条数，不执行 COUNT） */
+    List<OrderResponse> listOpenOrders(Long userId, int limit);
 
     OrderResponse getOrder(Long userId, String orderNo);
 
@@ -26,4 +34,8 @@ public interface OrderService {
 
     TradeOrder bookTransit(TradeOrder current, long qty, BigDecimal amount, BigDecimal fee,
                            BigDecimal unfreeze, boolean buy);
+
+    /** 批量记账：状态变化日志收集到 sink，由调用方多值 INSERT；sink 为空时立即落库 */
+    TradeOrder bookTransit(TradeOrder current, long qty, BigDecimal amount, BigDecimal fee,
+                           BigDecimal unfreeze, boolean buy, List<OrderStatusLog> statusLogSink);
 }

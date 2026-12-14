@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Update;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 
 @Mapper
@@ -23,9 +24,23 @@ public interface TradeOrderMapper extends BaseMapper<TradeOrder> {
             + "WHERE order_no = #{orderNo} AND status IN (1, 2)")
     int touchOpenOrder(@Param("orderNo") String orderNo);
 
+    /**
+     * 成交批次一次性锁定批次内全部开放订单（当前读，不更新 update_time）。
+     * 返回行数须与去重后的订单数一致；少行说明存在终态订单，调用方放弃整批落库。
+     */
+    @Select("<script>SELECT order_no FROM trade_order WHERE order_no IN "
+            + "<foreach collection='orderNos' item='orderNo' open='(' separator=',' close=')'>#{orderNo}</foreach> "
+            + "AND status IN (1, 2) AND deleted = 0 ORDER BY order_no FOR UPDATE</script>")
+    List<String> lockOpenOrders(@Param("orderNos") Collection<String> orderNos);
+
     @Select("SELECT * FROM trade_order WHERE order_no = #{orderNo} AND user_id = #{userId} "
             + "AND deleted = 0 FOR UPDATE")
     TradeOrder selectByOrderNoAndUserIdForUpdate(@Param("orderNo") String orderNo, @Param("userId") Long userId);
+
+    /** 批量受理内幂等冲突时当前读回已存在订单，避免 RR 快照看不到并发提交 */
+    @Select("SELECT * FROM trade_order WHERE user_id = #{userId} AND request_id = #{requestId} "
+            + "AND deleted = 0 FOR UPDATE")
+    TradeOrder selectByRequestIdForUpdate(@Param("userId") Long userId, @Param("requestId") String requestId);
 
     @Update("UPDATE trade_order SET status = CASE WHEN matched_qty + #{qty} = entrust_qty THEN 3 ELSE 2 END, "
             + "matched_qty = matched_qty + #{qty}, matched_amount = matched_amount + #{amount}, "
@@ -45,6 +60,11 @@ public interface TradeOrderMapper extends BaseMapper<TradeOrder> {
             + "AND matched_qty + #{qty} <= entrust_qty AND frozen_qty >= #{qty}")
     int bookSell(@Param("orderNo") String orderNo, @Param("userId") Long userId, @Param("qty") long qty,
                  @Param("amount") BigDecimal amount, @Param("fee") BigDecimal fee);
+
+    /** 未成交列表：只取待成交/部分成交，按时间倒序限制条数，不执行 COUNT */
+    @Select("SELECT * FROM trade_order WHERE user_id = #{userId} AND status IN (1, 2) AND deleted = 0 "
+            + "ORDER BY create_time DESC, id DESC LIMIT #{limit}")
+    List<TradeOrder> selectOpenOrders(@Param("userId") Long userId, @Param("limit") int limit);
 
     /** Q10：Sweeper 按交易日 + 主键游标扫描未完结订单 */
     @Select("SELECT * FROM trade_order "

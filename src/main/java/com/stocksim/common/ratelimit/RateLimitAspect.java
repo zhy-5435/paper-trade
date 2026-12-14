@@ -58,10 +58,11 @@ public class RateLimitAspect {
         String key = "rl:" + type.name() + ":" + userId;
         long rate = type == RateLimitType.ORDER
                 ? properties.getOrderPerSecond() : properties.getQuotePerSecond();
+        int permits = permits(pjp.getArgs());
         if (!ensureRate(key, rate)) {
-            return degrade(key, rate, pjp);
+            return degrade(key, rate, permits, pjp);
         }
-        RateLimiterClient.AcquireResult result = rateLimiterClient.tryAcquire(key);
+        RateLimiterClient.AcquireResult result = rateLimiterClient.tryAcquire(key, permits);
         if (result == RateLimiterClient.AcquireResult.ACQUIRED) {
             return pjp.proceed();
         }
@@ -72,7 +73,7 @@ public class RateLimitAspect {
             // Redis 重启丢 key：本地标记失效，重建速率后重试一次
             initializedKeys.remove(key);
             if (ensureRate(key, rate)) {
-                result = rateLimiterClient.tryAcquire(key);
+                result = rateLimiterClient.tryAcquire(key, permits);
                 if (result == RateLimiterClient.AcquireResult.ACQUIRED) {
                     return pjp.proceed();
                 }
@@ -84,7 +85,19 @@ public class RateLimitAspect {
             // Redis 不可用：冷却期内不再逐请求打超时，直接走本机兜底
             redisRetryAfterMs = System.currentTimeMillis() + REDIS_RETRY_COOLDOWN_MS;
         }
-        return degrade(key, rate, pjp);
+        return degrade(key, rate, permits, pjp);
+    }
+
+    private static int permits(Object[] args) {
+        if (args == null) {
+            return 1;
+        }
+        for (Object arg : args) {
+            if (arg instanceof RateLimitCost cost) {
+                return Math.max(1, cost.rateLimitCost());
+            }
+        }
+        return 1;
     }
 
     /** computeIfAbsent 原子初始化：setRate 完成前同 key 并发线程阻塞，避免 tryAcquire 命中未初始化限流器 */
@@ -101,9 +114,9 @@ public class RateLimitAspect {
         return true;
     }
 
-    private Object degrade(String key, long rate, ProceedingJoinPoint pjp) throws Throwable {
+    private Object degrade(String key, long rate, int permits, ProceedingJoinPoint pjp) throws Throwable {
         alertDegraded(key, rate);
-        if (localTryAcquire(key, rate)) {
+        if (localTryAcquire(key, rate, permits)) {
             return pjp.proceed();
         }
         throw new BizException(ErrorCode.RATE_LIMITED);
@@ -120,14 +133,14 @@ public class RateLimitAspect {
     }
 
     /** 本机固定窗口兜底：Redis 故障期间仍按同一阈值拦截本实例流量 */
-    private boolean localTryAcquire(String key, long rate) {
+    private boolean localTryAcquire(String key, long rate, int permits) {
         long second = System.currentTimeMillis() / 1000;
         boolean[] allowed = {false};
         localWindows.compute(key, (k, window) -> {
             LocalWindow current = window == null || window.second != second
                     ? new LocalWindow(second) : window;
-            if (current.count < rate) {
-                current.count++;
+            if (current.count + permits <= rate) {
+                current.count += permits;
                 allowed[0] = true;
             }
             return current;

@@ -5,6 +5,8 @@ import com.stocksim.common.Result;
 import com.stocksim.common.context.UserContext;
 import com.stocksim.common.ratelimit.RateLimit;
 import com.stocksim.common.ratelimit.RateLimitType;
+import com.stocksim.order.dto.BatchOrderResult;
+import com.stocksim.order.dto.CreateOrderBatchRequest;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.service.OrderService;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Tag(name = "订单")
 @RestController
@@ -43,6 +46,14 @@ public class OrderController {
         return Result.ok(orderService.createOrder(UserContext.userId(), request));
     }
 
+    @Operation(summary = "批量创建限价单（一次请求多笔，单事务提交，逐笔返回结果）")
+    @RateLimit(type = RateLimitType.ORDER)
+    @PostMapping("/batch")
+    public Result<List<BatchOrderResult>> createBatch(
+            @Valid @RequestBody CreateOrderBatchRequest request) {
+        return Result.ok(orderService.createOrders(UserContext.userId(), request.orders()));
+    }
+
     @Operation(summary = "用户主动撤单（在途记账冲突 4002，状态不允许 3007，非本人 1003）")
     @PostMapping("/{orderNo}/cancel")
     public Result<OrderResponse> cancel(@PathVariable String orderNo) {
@@ -59,6 +70,12 @@ public class OrderController {
                                                   @RequestParam(required = false)
                                                   @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime endTime) {
         return Result.ok(orderService.listOrders(UserContext.userId(), page, size, status, startTime, endTime));
+    }
+
+    @Operation(summary = "我的未成交订单（待成交/部分成交，倒序限条数，不分页计数）")
+    @GetMapping("/open")
+    public Result<List<OrderResponse>> open(@RequestParam(defaultValue = "50") int limit) {
+        return Result.ok(orderService.listOpenOrders(UserContext.userId(), limit));
     }
 
     @Operation(summary = "订单详情")

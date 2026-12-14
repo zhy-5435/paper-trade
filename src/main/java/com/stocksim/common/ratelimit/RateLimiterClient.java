@@ -49,8 +49,12 @@ public class RateLimiterClient {
     }
 
     public AcquireResult tryAcquire(String key) {
+        return tryAcquire(key, 1);
+    }
+
+    public AcquireResult tryAcquire(String key, int permits) {
         try {
-            return redisson.getRateLimiter(key).tryAcquire() ? AcquireResult.ACQUIRED : AcquireResult.REJECTED;
+            return redisson.getRateLimiter(key).tryAcquire(permits) ? AcquireResult.ACQUIRED : AcquireResult.REJECTED;
         } catch (RuntimeException e) {
             // Redisson 对未初始化限流器由 Lua 断言抛 RedisException("RateLimiter is not initialized")，
             // 不能只按异常类型判断，否则丢 key 会被误判为 Redis 故障而永久降级（INF-01 实测修正）

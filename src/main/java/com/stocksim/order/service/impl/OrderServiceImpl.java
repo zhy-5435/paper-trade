@@ -1,6 +1,7 @@
 package com.stocksim.order.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stocksim.account.service.AccountService;
 import com.stocksim.common.Amounts;
@@ -15,6 +16,7 @@ import com.stocksim.common.lock.LockProvider;
 import com.stocksim.common.properties.TradeProperties;
 import com.stocksim.match.engine.MatchStats;
 import com.stocksim.match.engine.OrderSnapshot;
+import com.stocksim.order.dto.BatchOrderResult;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.OrderStatusLog;
@@ -39,9 +41,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.TransactionStatus;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -102,41 +106,15 @@ public class OrderServiceImpl implements OrderService {
                     && !TradingSession.inSession(LocalDateTime.now(TradeCalendar.ZONE))) {
                 throw new BizException(ErrorCode.NOT_TRADING_SESSION, "非交易时段");
             }
-            StockResponse stock = stockService.getStock(request.stockCode());
-            if (stock.status() == null || stock.status() != 1) {
-                throw new BizException(ErrorCode.STOCK_SUSPENDED, "股票停牌或退市");
-            }
-            // CAC-03：涨跌停与 trade_date 是下单硬约束，读进程内权威行情（DB 回源 + 失效推送）
-            QuoteResponse quote = quoteService.getQuoteAuthoritative(request.stockCode());
-            if (request.price().compareTo(quote.limitUpPrice()) > 0
-                    || request.price().compareTo(quote.limitDownPrice()) < 0) {
-                throw new BizException(ErrorCode.PRICE_LIMIT, "委托价超出涨跌停范围");
-            }
-            boolean buy = request.direction() == DIRECTION_BUY;
-            // 零股卖出须一次性清仓，仅该冷路径回读持仓；整手卖出交给冻结条件 UPDATE
-            PositionResponse oddLotPosition = !buy && request.quantity() % stock.lotSize() != 0
-                    ? positionService.getPosition(userId, request.stockCode()) : null;
-            validateLot(request, stock, oddLotPosition);
-            BigDecimal amount = Amounts.round2(request.price().multiply(BigDecimal.valueOf(request.quantity())));
-            BigDecimal freezeAmount = buy ? amount.add(feeCalculator.buyFeeEstimate(amount)) : BigDecimal.ZERO;
+            PreparedOrder prepared = validateAndPrepare(userId, request);
+            QuoteResponse quote = prepared.quote();
+            BigDecimal freezeAmount = prepared.freezeAmount();
             stopValidate(validate, validateDone, true);
 
             account = stats.startAcceptAccount();
             accountStarted.set(true);
             Timer.Sample accountSample = account;
-            Lock lock = lockProvider.accountLock(userId);
-            boolean acquired;
-            try {
-                acquired = lock.tryLock(3, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
-            } catch (RuntimeException e) {
-                throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
-            }
-            if (!acquired) {
-                throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
-            }
+            Lock lock = tryAccountLock(userId);
             try {
                 OrderResponse response = transactionTemplate.execute(status -> {
                     stopAtCommit(pure, pureDone, accountSample, accountDone);
@@ -163,8 +141,94 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
-    private void stopValidate(Timer.Sample validate, AtomicBoolean validateDone, boolean success) {
-        if (validateDone.compareAndSet(false, true)) {
+    /**
+     * 批量受理：整批共用一个数据库事务与一次 COMMIT，逐笔保存点隔离失败，成功后统一在提交后派发撮合。
+     * 请求内 requestId 重复按幂等返回已存在订单；其余业务失败只影响该笔。
+     */
+    @Override
+    public List<BatchOrderResult> createOrders(Long userId, List<CreateOrderRequest> requests) {
+        if (tradeProperties.isSessionCheckEnabled()
+                && !TradingSession.inSession(LocalDateTime.now(TradeCalendar.ZONE))) {
+            throw new BizException(ErrorCode.NOT_TRADING_SESSION, "非交易时段");
+        }
+        Lock lock = tryAccountLock(userId);
+        try {
+            List<BatchOrderResult> results = transactionTemplate.execute(
+                    status -> doCreateOrders(userId, requests, status));
+            return results == null ? List.of() : results;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private List<BatchOrderResult> doCreateOrders(Long userId, List<CreateOrderRequest> requests,
+                                                  TransactionStatus status) {
+        List<BatchOrderResult> results = new ArrayList<>(requests.size());
+        for (CreateOrderRequest request : requests) {
+            Object savepoint = status.createSavepoint();
+            try {
+                PreparedOrder prepared = validateAndPrepare(userId, request);
+                OrderResponse response = doCreateOrder(userId, request, prepared.quote(), prepared.freezeAmount());
+                status.releaseSavepoint(savepoint);
+                results.add(BatchOrderResult.accepted(request.requestId(), response));
+            } catch (DuplicateKeyException e) {
+                status.rollbackToSavepoint(savepoint);
+                status.releaseSavepoint(savepoint);
+                TradeOrder existing = tradeOrderMapper.selectByRequestIdForUpdate(userId, request.requestId());
+                results.add(existing != null
+                        ? BatchOrderResult.accepted(request.requestId(), toResponse(existing))
+                        : BatchOrderResult.rejected(request.requestId(), ErrorCode.SYSTEM_BUSY, "幂等订单丢失"));
+            } catch (BizException e) {
+                status.rollbackToSavepoint(savepoint);
+                status.releaseSavepoint(savepoint);
+                results.add(BatchOrderResult.rejected(request.requestId(), e.getErrorCode(), e.getMessage()));
+            }
+        }
+        return results;
+    }
+
+    private Lock tryAccountLock(Long userId) {
+        Lock lock = lockProvider.accountLock(userId);
+        boolean acquired;
+        try {
+            acquired = lock.tryLock(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
+        } catch (RuntimeException e) {
+            throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
+        }
+        if (!acquired) {
+            throw new BizException(ErrorCode.SYSTEM_BUSY, "账户繁忙，请重试");
+        }
+        return lock;
+    }
+
+    private PreparedOrder validateAndPrepare(Long userId, CreateOrderRequest request) {
+        StockResponse stock = stockService.getStock(request.stockCode());
+        if (stock.status() == null || stock.status() != 1) {
+            throw new BizException(ErrorCode.STOCK_SUSPENDED, "股票停牌或退市");
+        }
+        // CAC-03：涨跌停与 trade_date 是下单硬约束，读进程内权威行情（DB 回源 + 失效推送）
+        QuoteResponse quote = quoteService.getQuoteAuthoritative(request.stockCode());
+        if (request.price().compareTo(quote.limitUpPrice()) > 0
+                || request.price().compareTo(quote.limitDownPrice()) < 0) {
+            throw new BizException(ErrorCode.PRICE_LIMIT, "委托价超出涨跌停范围");
+        }
+        boolean buy = request.direction() == DIRECTION_BUY;
+        // 零股卖出须一次性清仓，仅该冷路径回读持仓；整手卖出交给冻结条件 UPDATE
+        PositionResponse oddLotPosition = !buy && request.quantity() % stock.lotSize() != 0
+                ? positionService.getPosition(userId, request.stockCode()) : null;
+        validateLot(request, stock, oddLotPosition);
+        BigDecimal amount = Amounts.round2(request.price().multiply(BigDecimal.valueOf(request.quantity())));
+        BigDecimal freezeAmount = buy ? amount.add(feeCalculator.buyFeeEstimate(amount)) : BigDecimal.ZERO;
+        return new PreparedOrder(quote, freezeAmount);
+    }
+
+    private record PreparedOrder(QuoteResponse quote, BigDecimal freezeAmount) {
+    }
+
+    private void stopValidate(Timer.Sample validate, AtomicBoolean validateDone, boolean success) {        if (validateDone.compareAndSet(false, true)) {
             stats.recordAcceptValidate(validate, success);
         }
     }
@@ -210,6 +274,12 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    public List<OrderResponse> listOpenOrders(Long userId, int limit) {
+        int bounded = Math.max(1, Math.min(limit, 200));
+        return tradeOrderMapper.selectOpenOrders(userId, bounded).stream().map(this::toResponse).toList();
+    }
+
+    @Override
     public OrderResponse getOrder(Long userId, String orderNo) {
         TradeOrder order = tradeOrderMapper.selectOne(
                 new LambdaQueryWrapper<TradeOrder>()
@@ -246,6 +316,12 @@ public class OrderServiceImpl implements OrderService {
     @Override
     public TradeOrder bookTransit(TradeOrder current, long qty, BigDecimal amount, BigDecimal fee,
                                   BigDecimal unfreeze, boolean buy) {
+        return bookTransit(current, qty, amount, fee, unfreeze, buy, null);
+    }
+
+    @Override
+    public TradeOrder bookTransit(TradeOrder current, long qty, BigDecimal amount, BigDecimal fee,
+                                  BigDecimal unfreeze, boolean buy, List<OrderStatusLog> statusLogSink) {
         int updated = buy
                 ? tradeOrderMapper.bookBuy(current.getOrderNo(), current.getUserId(), qty, amount, fee, unfreeze)
                 : tradeOrderMapper.bookSell(current.getOrderNo(), current.getUserId(), qty, amount, fee);
@@ -258,13 +334,18 @@ public class OrderServiceImpl implements OrderService {
                 ? OrderStateMachine.FILLED : OrderStateMachine.PARTIAL_FILLED;
         if (fromStatus != toStatus) {
             OrderStateMachine.assertTransit(fromStatus, toStatus);
+            OrderStatusLog statusLog = new OrderStatusLog();
+            statusLog.setOrderNo(current.getOrderNo());
+            statusLog.setFromStatus(fromStatus);
+            statusLog.setToStatus(toStatus);
+            statusLog.setChangeType(1);
+            if (statusLogSink != null) {
+                statusLog.setId(IdWorker.getId());
+                statusLogSink.add(statusLog);
+            } else {
+                orderStatusLogMapper.insert(statusLog);
+            }
         }
-        OrderStatusLog statusLog = new OrderStatusLog();
-        statusLog.setOrderNo(current.getOrderNo());
-        statusLog.setFromStatus(fromStatus);
-        statusLog.setToStatus(toStatus);
-        statusLog.setChangeType(1);
-        orderStatusLogMapper.insert(statusLog);
         applyBookedState(current, qty, amount, fee, unfreeze, buy, toStatus, newMatchedQty);
         return current;
     }

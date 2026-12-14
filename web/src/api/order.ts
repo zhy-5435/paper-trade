@@ -13,6 +13,10 @@ export function listOrders(
   return http.get<PageResult<Order>>('/orders', { ...config, params })
 }
 
+export function listOpenOrders(limit = 50, config?: AxiosRequestConfig): Promise<Order[]> {
+  return http.get<Order[]>('/orders/open', { ...config, params: { limit } })
+}
+
 export function getOrder(orderNo: string, config?: AxiosRequestConfig): Promise<Order> {
   return http.get<Order>(`/orders/${orderNo}`, config)
 }

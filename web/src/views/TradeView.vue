@@ -48,7 +48,7 @@ const orderQty = ref<number | null>(null)
 
 let requestKey = ''
 let mounted = true
-const detailTimers = new Set<number>()
+const detailTimers = new Map<string, number[]>()
 const notifiedOrders = new Set<string>()
 
 const stockMap = computed<Record<string, Stock>>(() =>
@@ -161,13 +161,7 @@ async function loadPositions(silent = true): Promise<void> {
 async function loadOpenOrders(silent = true): Promise<void> {
   if (!silent) ordersLoading.value = true
   try {
-    const [pending, partial] = await Promise.all([
-      orderApi.listOrders({ page: 1, size: 50, status: 1 }, { silent }),
-      orderApi.listOrders({ page: 1, size: 50, status: 2 }, { silent }),
-    ])
-    openOrders.value = [...pending.records, ...partial.records].sort((a, b) =>
-      b.createTime.localeCompare(a.createTime),
-    )
+    openOrders.value = await orderApi.listOpenOrders(50, { silent })
   } finally {
     if (!silent) ordersLoading.value = false
   }
@@ -231,15 +225,24 @@ function validateOrder(): boolean {
   return true
 }
 
+function clearDetailTimers(orderNo: string): void {
+  const timers = detailTimers.get(orderNo)
+  if (!timers) return
+  timers.forEach((timer) => window.clearTimeout(timer))
+  detailTimers.delete(orderNo)
+}
+
 function scheduleDetailRefresh(orderNo: string): void {
+  clearDetailTimers(orderNo)
+  const timers: number[] = []
   for (const delay of [600, 1600, 3200]) {
     const timer = window.setTimeout(async () => {
-      detailTimers.delete(timer)
       if (!mounted) return
       try {
         const detail = await orderApi.getOrder(orderNo, { silent: true })
         if (lastOrder.value?.orderNo === orderNo) lastOrder.value = detail
         if ([3, 4, 5, 6].includes(detail.status)) {
+          clearDetailTimers(orderNo)
           void loadOpenOrders(true)
           void loadPositions(true)
           void accountStore.refresh(true)
@@ -252,8 +255,9 @@ function scheduleDetailRefresh(orderNo: string): void {
         // 静默回查，下一次轮询兜底
       }
     }, delay)
-    detailTimers.add(timer)
+    timers.push(timer)
   }
+  detailTimers.set(orderNo, timers)
 }
 
 async function submitOrder(): Promise<void> {
@@ -292,6 +296,7 @@ async function cancelOrder(order: Order): Promise<void> {
   }
   try {
     await orderApi.cancelOrder(order.orderNo)
+    clearDetailTimers(order.orderNo)
     ElMessage.success('撤单成功，冻结资金/持仓已释放')
     void Promise.allSettled([
       loadOpenOrders(true),
@@ -326,7 +331,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false
-  detailTimers.forEach((timer) => window.clearTimeout(timer))
+  detailTimers.forEach((timers) => timers.forEach((timer) => window.clearTimeout(timer)))
   detailTimers.clear()
 })
 

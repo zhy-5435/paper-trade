@@ -44,16 +44,23 @@ class RateLimiterClientTest {
     @Test
     void 放行与超频() {
         when(redisson.getRateLimiter(KEY)).thenReturn(limiter);
-        when(limiter.tryAcquire()).thenReturn(true, false);
+        when(limiter.tryAcquire(1)).thenReturn(true, false);
         assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.ACQUIRED);
         assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.REJECTED);
+    }
+
+    @Test
+    void 按许可数取用() {
+        when(redisson.getRateLimiter(KEY)).thenReturn(limiter);
+        when(limiter.tryAcquire(12)).thenReturn(true);
+        assertThat(client.tryAcquire(KEY, 12)).isEqualTo(RateLimiterClient.AcquireResult.ACQUIRED);
     }
 
     @Test
     void 未初始化区分于Redis故障() {
         when(redisson.getRateLimiter(KEY)).thenReturn(limiter);
         // 实测 Redisson 丢 key 时 Lua 断言抛 RedisException("RateLimiter is not initialized")
-        when(limiter.tryAcquire())
+        when(limiter.tryAcquire(1))
                 .thenThrow(new RedisException("ERR Error running script ... RateLimiter is not initialized"))
                 .thenThrow(new IllegalStateException("RateLimiter is not initialized"))
                 .thenThrow(new RedisException("redis down"));

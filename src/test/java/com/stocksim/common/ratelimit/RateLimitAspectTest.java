@@ -19,10 +19,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -63,7 +65,7 @@ class RateLimitAspectTest {
         properties.setEnabled(false);
         when(pjp.proceed()).thenReturn("ok");
         assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
-        verify(rateLimiterClient, never()).tryAcquire(org.mockito.ArgumentMatchers.anyString());
+        verify(rateLimiterClient, never()).tryAcquire(anyString(), anyInt());
     }
 
     @Test
@@ -71,14 +73,14 @@ class RateLimitAspectTest {
         UserContext.clear();
         when(pjp.proceed()).thenReturn("ok");
         assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
-        verify(rateLimiterClient, never()).tryAcquire(org.mockito.ArgumentMatchers.anyString());
+        verify(rateLimiterClient, never()).tryAcquire(anyString(), anyInt());
     }
 
     @Test
     void acquireSuccessProceedsAndSetsRateOnce() throws Throwable {
         when(rateLimit.type()).thenReturn(RateLimitType.ORDER);
         when(rateLimiterClient.setRate(anyString(), anyLong())).thenReturn(true);
-        when(rateLimiterClient.tryAcquire("rl:ORDER:2")).thenReturn(RateLimiterClient.AcquireResult.ACQUIRED);
+        when(rateLimiterClient.tryAcquire("rl:ORDER:2", 1)).thenReturn(RateLimiterClient.AcquireResult.ACQUIRED);
         when(pjp.proceed()).thenReturn("ok");
         assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
         verify(rateLimiterClient).setRate("rl:ORDER:2", 5);
@@ -91,7 +93,7 @@ class RateLimitAspectTest {
     void acquireFailureThrows1004() throws Throwable {
         when(rateLimit.type()).thenReturn(RateLimitType.QUOTE);
         when(rateLimiterClient.setRate(anyString(), anyLong())).thenReturn(true);
-        when(rateLimiterClient.tryAcquire("rl:QUOTE:2")).thenReturn(RateLimiterClient.AcquireResult.REJECTED);
+        when(rateLimiterClient.tryAcquire("rl:QUOTE:2", 1)).thenReturn(RateLimiterClient.AcquireResult.REJECTED);
         assertThatThrownBy(() -> aspect.around(pjp, rateLimit))
                 .isInstanceOf(BizException.class)
                 .extracting(e -> ((BizException) e).getErrorCode())
@@ -104,7 +106,7 @@ class RateLimitAspectTest {
     void 限流器未初始化_重建速率后重试放行() throws Throwable {
         when(rateLimit.type()).thenReturn(RateLimitType.ORDER);
         when(rateLimiterClient.setRate(anyString(), anyLong())).thenReturn(true);
-        when(rateLimiterClient.tryAcquire("rl:ORDER:2"))
+        when(rateLimiterClient.tryAcquire("rl:ORDER:2", 1))
                 .thenReturn(RateLimiterClient.AcquireResult.NOT_INITIALIZED,
                         RateLimiterClient.AcquireResult.ACQUIRED);
         when(pjp.proceed()).thenReturn("ok");
@@ -112,7 +114,7 @@ class RateLimitAspectTest {
         assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
 
         verify(rateLimiterClient, times(2)).setRate("rl:ORDER:2", 5);
-        verify(rateLimiterClient, times(2)).tryAcquire("rl:ORDER:2");
+        verify(rateLimiterClient, times(2)).tryAcquire("rl:ORDER:2", 1);
         verify(alertNotifier, never()).send(anyString(), anyString());
     }
 
@@ -120,14 +122,14 @@ class RateLimitAspectTest {
     void Redis不可用_降级本地兜底放行并告警() throws Throwable {
         when(rateLimit.type()).thenReturn(RateLimitType.ORDER);
         when(rateLimiterClient.setRate(anyString(), anyLong())).thenReturn(true);
-        when(rateLimiterClient.tryAcquire("rl:ORDER:2")).thenReturn(RateLimiterClient.AcquireResult.UNAVAILABLE);
+        when(rateLimiterClient.tryAcquire("rl:ORDER:2", 1)).thenReturn(RateLimiterClient.AcquireResult.UNAVAILABLE);
         when(pjp.proceed()).thenReturn("ok");
 
         assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
         // 冷却期内第二次不再访问 Redis，本地兜底放行（同窗口计数未超 5/s）
         assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
 
-        verify(rateLimiterClient, times(1)).tryAcquire("rl:ORDER:2");
+        verify(rateLimiterClient, times(1)).tryAcquire("rl:ORDER:2", 1);
         verify(alertNotifier, times(1)).send(anyString(), anyString());
     }
 
@@ -142,7 +144,7 @@ class RateLimitAspectTest {
                 .extracting(e -> ((BizException) e).getErrorCode())
                 .isEqualTo(ErrorCode.RATE_LIMITED);
         verify(pjp, never()).proceed();
-        verify(rateLimiterClient, never()).tryAcquire(anyString());
+        verify(rateLimiterClient, never()).tryAcquire(anyString(), anyInt());
     }
 
     @Test
@@ -153,8 +155,22 @@ class RateLimitAspectTest {
 
         assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
 
-        verify(rateLimiterClient, never()).tryAcquire(anyString());
+        verify(rateLimiterClient, never()).tryAcquire(anyString(), anyInt());
         verify(alertNotifier).send(anyString(), anyString());
+    }
+
+    @Test
+    void 批量下单按实际订单数占用许可() throws Throwable {
+        when(rateLimit.type()).thenReturn(RateLimitType.ORDER);
+        when(rateLimiterClient.setRate(anyString(), anyLong())).thenReturn(true);
+        when(rateLimiterClient.tryAcquire("rl:ORDER:2", 12))
+                .thenReturn(RateLimiterClient.AcquireResult.ACQUIRED);
+        when(pjp.getArgs()).thenReturn(new Object[]{(RateLimitCost) () -> 12});
+        when(pjp.proceed()).thenReturn("ok");
+
+        assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
+
+        verify(rateLimiterClient).tryAcquire("rl:ORDER:2", 12);
     }
 
     @Test
@@ -169,7 +185,7 @@ class RateLimitAspectTest {
             initialized.set(true);
             return true;
         }).when(rateLimiterClient).setRate(anyString(), anyLong());
-        when(rateLimiterClient.tryAcquire(anyString())).thenAnswer(inv -> {
+        when(rateLimiterClient.tryAcquire(anyString(), anyInt())).thenAnswer(inv -> {
             if (!initialized.get()) {
                 throw new IllegalStateException("RateLimiter is not initialized");
             }
@@ -195,12 +211,18 @@ class RateLimitAspectTest {
             }));
         }
         start.countDown();
-        setRateStarted.await();
+        boolean initializeStarted = setRateStarted.await(5, TimeUnit.SECONDS);
         release.countDown();
-        for (Future<Object> f : futures) {
-            assertThat(f.get()).isEqualTo("ok");
+        try {
+            assertThat(initializeStarted).as("首次 setRate 应在 5 秒内开始").isTrue();
+            for (Future<Object> f : futures) {
+                assertThat(f.get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+            }
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new AssertionError("并发请求异常", e.getCause());
+        } finally {
+            pool.shutdownNow();
         }
-        pool.shutdown();
         verify(rateLimiterClient, times(1)).setRate("rl:ORDER:2", 5);
     }
 }

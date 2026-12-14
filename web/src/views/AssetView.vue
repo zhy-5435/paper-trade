@@ -127,7 +127,7 @@ async function loadPositionFlows(silent = true): Promise<void> {
 }
 
 async function reload(silent = true): Promise<void> {
-  await Promise.allSettled([accountStore.refresh(silent), loadPositions(true)])
+  await Promise.allSettled([accountStore.refresh(silent, 3000), loadPositions(true)])
 }
 
 function openMoney(mode: 'deposit' | 'withdraw'): void {

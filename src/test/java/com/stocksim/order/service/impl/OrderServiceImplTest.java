@@ -37,6 +37,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.springframework.core.Ordered;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -618,5 +619,72 @@ class OrderServiceImplTest {
         assertThat(result.total()).isEqualTo(1);
         assertThat(result.records()).hasSize(1);
         assertThat(result.records().get(0).orderNo()).isEqualTo("O999");
+    }
+
+    @Test
+    void 批量下单_两笔成功_同事务两笔冻结() {
+        stubListedStock();
+        when(bizNoGenerator.orderNo()).thenReturn("O1", "O2");
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> callback = inv.getArgument(0);
+            return callback.doInTransaction(batchStatus());
+        });
+
+        List<com.stocksim.order.dto.BatchOrderResult> results =
+                orderService.createOrders(2L, List.of(buy("r1", "10.00", 100), buy("r2", "10.00", 200)));
+
+        assertThat(results).hasSize(2);
+        assertThat(results).extracting(com.stocksim.order.dto.BatchOrderResult::code).containsOnly(0);
+        assertThat(results.get(0).order().orderNo()).isEqualTo("O1");
+        assertThat(results.get(1).order().orderNo()).isEqualTo("O2");
+        verify(tradeOrderMapper, times(2)).insert(any(TradeOrder.class));
+        verify(accountService, times(2)).freeze(any(), any(), anyString(), anyString());
+        verify(eventPublisher, times(2)).publishEvent(any(OrderCreatedEvent.class));
+    }
+
+    @Test
+    void 批量下单_单笔超涨跌停仅该笔失败() {
+        when(stockService.getStock("600000")).thenReturn(stock(1, 100));
+        when(quoteService.getQuoteAuthoritative("600000")).thenReturn(quote("11.00", "9.00"));
+        when(bizNoGenerator.orderNo()).thenReturn("O1");
+        TransactionStatus status = batchStatus();
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> callback = inv.getArgument(0);
+            return callback.doInTransaction(status);
+        });
+
+        List<com.stocksim.order.dto.BatchOrderResult> results =
+                orderService.createOrders(2L, List.of(buy("r1", "10.00", 100), buy("r2", "12.00", 100)));
+
+        assertThat(results).extracting(com.stocksim.order.dto.BatchOrderResult::code)
+                .containsExactly(0, ErrorCode.PRICE_LIMIT.getCode());
+        assertThat(results.get(1).order()).isNull();
+        verify(tradeOrderMapper, times(1)).insert(any(TradeOrder.class));
+        verify(status).rollbackToSavepoint(any());
+    }
+
+    @Test
+    void 批量下单_幂等冲突返回已存在订单() {
+        stubListedStock();
+        when(tradeOrderMapper.insert(any(TradeOrder.class))).thenThrow(new DuplicateKeyException("dup"));
+        when(tradeOrderMapper.selectByRequestIdForUpdate(2L, "r1")).thenReturn(existingOrder());
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> callback = inv.getArgument(0);
+            return callback.doInTransaction(batchStatus());
+        });
+
+        List<com.stocksim.order.dto.BatchOrderResult> results =
+                orderService.createOrders(2L, List.of(buy("r1", "10.00", 100)));
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).code()).isZero();
+        assertThat(results.get(0).order().orderNo()).isEqualTo("O999");
+        verify(accountService, never()).freeze(any(), any(), anyString(), anyString());
+    }
+
+    private TransactionStatus batchStatus() {
+        TransactionStatus status = org.mockito.Mockito.mock(TransactionStatus.class);
+        when(status.createSavepoint()).thenReturn(new Object());
+        return status;
     }
 }
