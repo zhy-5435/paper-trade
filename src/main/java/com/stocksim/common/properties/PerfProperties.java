@@ -2,7 +2,7 @@ package com.stocksim.common.properties;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-/** 批次 A 减量开关：Java 字段默认 false，标准 application.yml 自 G3 验证后显式置 true；最终生效值以启动日志 perf-effective-config 为准。 */
+/** 性能减量开关：标准 application.yml 默认启用；最终生效值以启动日志 perf-effective-config 为准。 */
 @ConfigurationProperties(prefix = "stocksim.perf")
 public class PerfProperties {
 

@@ -5,24 +5,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "stocksim.match")
 public class MatchProperties {
 
-    private String engine = "striped";
     private int stripes = Math.min(4, Runtime.getRuntime().availableProcessors());
     private int queueCapacity = 10000;
     private long sweeperIntervalMs = 1000;
     private int sweeperBatchSize = 500;
     private Journal journal = new Journal();
     private boolean testMode = false;
-
-    public String getEngine() {
-        return engine;
-    }
-
-    public void setEngine(String engine) {
-        if (!"legacy".equals(engine) && !"striped".equals(engine)) {
-            throw new IllegalArgumentException("stocksim.match.engine 仅支持 legacy|striped");
-        }
-        this.engine = engine;
-    }
 
     public int getStripes() {
         return stripes;

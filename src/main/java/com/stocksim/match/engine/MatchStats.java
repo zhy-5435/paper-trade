@@ -1,6 +1,5 @@
 package com.stocksim.match.engine;
 
-import com.stocksim.common.properties.MatchProperties;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Gauge;
@@ -47,7 +46,7 @@ public class MatchStats {
     private static final long PENDING_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
 
     private final MeterRegistry registry;
-    private final String mode;
+    private final String mode = "striped";
     private final ConcurrentHashMap<String, CommitStamp> pendingBookings = new ConcurrentHashMap<>();
     private final AtomicLong pendingRegistrations = new AtomicLong();
     private final ThreadLocal<Map<Integer, BookingAttempt>> currentAttempts =
@@ -57,9 +56,8 @@ public class MatchStats {
     private final AtomicLong bookingBatchOldestAgeMs = new AtomicLong();
     private final DistributionSummary bookingBatchSize;
 
-    public MatchStats(MeterRegistry registry, MatchProperties properties) {
+    public MatchStats(MeterRegistry registry) {
         this.registry = registry;
-        this.mode = properties.getEngine();
         registry.config().meterFilter(new MeterFilter() {
             @Override
             public DistributionStatisticConfig configure(Meter.Id id, DistributionStatisticConfig config) {

@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stocksim.common.BizException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
+import com.stocksim.common.Pages;
 import com.stocksim.common.TradeCalendar;
 import com.stocksim.common.cache.CacheKeys;
 import com.stocksim.common.cache.RedisCacheClient;
@@ -61,9 +62,9 @@ public class StockServiceImpl implements StockService {
     @Override
     public PageResult<StockResponse> listStocks(long page, long size) {
         Page<StockInfo> result = stockInfoMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
+                Pages.normalize(page, size),
                 new LambdaQueryWrapper<StockInfo>().orderByAsc(StockInfo::getStockCode));
-        List<StockResponse> records = result.getRecords().stream().map(this::toResponse).toList();
+        List<StockResponse> records = result.getRecords().stream().map(StockLocalCache::toResponse).toList();
         return PageResult.of(records, result.getTotal(), result.getCurrent(), result.getSize());
     }
 
@@ -84,7 +85,7 @@ public class StockServiceImpl implements StockService {
         if (cached != null) {
             return cached;
         }
-        StockResponse resp = toResponse(requireStock(stockCode));
+        StockResponse resp = StockLocalCache.toResponse(requireStock(stockCode));
         cacheClient.set(key, resp, cacheProperties.getStockTtlMs());
         cacheClient.bloomAdd(CacheKeys.BLOOM_STOCK, stockCode);
         return resp;
@@ -93,11 +94,6 @@ public class StockServiceImpl implements StockService {
     @Override
     @Transactional
     public StockResponse createStock(CreateStockRequest request) {
-        Long count = stockInfoMapper.selectCount(
-                new LambdaQueryWrapper<StockInfo>().eq(StockInfo::getStockCode, request.stockCode()));
-        if (count > 0) {
-            throw new BizException(ErrorCode.PARAM_ERROR, "股票代码已存在");
-        }
         StockInfo stock = new StockInfo();
         stock.setStockCode(request.stockCode());
         stock.setStockName(request.stockName());
@@ -118,7 +114,7 @@ public class StockServiceImpl implements StockService {
         eventPublisher.publishEvent(new QuoteChangedEvent(stock.getStockCode()));
         eventPublisher.publishEvent(new StockStatusChangedEvent(stock.getStockCode(), stock.getStatus()));
         eventPublisher.publishEvent(new StockChangedEvent(stock.getStockCode()));
-        return toResponse(stock);
+        return StockLocalCache.toResponse(stock);
     }
 
     @Override
@@ -147,7 +143,7 @@ public class StockServiceImpl implements StockService {
                     cacheProperties.getDelayedDoubleDeleteMs());
             eventPublisher.publishEvent(new QuoteChangedEvent(request.stockCode()));
         }
-        return toResponse(requireStock(request.stockCode()));
+        return StockLocalCache.toResponse(requireStock(request.stockCode()));
     }
 
     @Override
@@ -211,11 +207,5 @@ public class StockServiceImpl implements StockService {
             throw new BizException(ErrorCode.PARAM_ERROR, "股票不存在");
         }
         return stock;
-    }
-
-    private StockResponse toResponse(StockInfo stock) {
-        return new StockResponse(stock.getStockCode(), stock.getStockName(), stock.getMarket(),
-                stock.getBoardType(), stock.getIssuePrice(), stock.getPriceLimitRatio(),
-                stock.getLotSize(), stock.getStatus(), stock.getListDate());
     }
 }

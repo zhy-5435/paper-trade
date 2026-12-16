@@ -33,13 +33,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 运行前应停止手动应用，避免同消费组 rebalance 抢消息。
  */
 @SpringBootTest(properties = {
-        "stocksim.deal.notify=mq",
-        "stocksim.match.engine=legacy",
         "stocksim.quote.refresh-interval-ms=3600000",
         "stocksim.mq.test-mode=false"
 })
 @EnabledIfSystemProperty(named = "stocksim.mq.it", matches = "true")
-// 该上下文会启动 legacy 消费者与补偿任务；类结束后关闭，避免驻留消费/补偿干扰同 JVM 的其他门控用例
+// 该上下文会启动统一 DEAL 消费者与补偿任务；类结束后关闭，避免驻留消费/补偿干扰同 JVM 的其他门控用例
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class MqAsyncBookingIntegrationTest {
 
@@ -48,10 +46,8 @@ class MqAsyncBookingIntegrationTest {
     @DynamicPropertySource
     static void mqProperties(DynamicPropertyRegistry registry) {
         registry.add("stocksim.mq.topic", () -> System.getProperty("stocksim.mq.topic", "STOCKSIM_MQ_IT_" + RUN));
-        registry.add("stocksim.mq.buy-consumer-group",
-                () -> System.getProperty("stocksim.mq.buy-consumer-group", "stocksim-mq-it-buy-" + RUN));
-        registry.add("stocksim.mq.sell-consumer-group",
-                () -> System.getProperty("stocksim.mq.sell-consumer-group", "stocksim-mq-it-sell-" + RUN));
+        registry.add("stocksim.mq.deal-consumer-group",
+                () -> System.getProperty("stocksim.mq.deal-consumer-group", "stocksim-mq-it-deal-" + RUN));
     }
 
     private static final Long BUYER = 2L;
@@ -105,12 +101,12 @@ class MqAsyncBookingIntegrationTest {
         assertThat(taskStatus(dealNo, DealBookingTask.SIDE_BUY)).isEqualTo(DealBookingTask.STATUS_BOOKED);
         assertThat(taskStatus(dealNo, DealBookingTask.SIDE_SELL)).isEqualTo(DealBookingTask.STATUS_BOOKED);
 
-        // 重放买/卖两条消息：幂等前置应 ACK，不产生重复流水/成交
+        // 重放统一 DEAL 消息：幂等前置应 ACK，不产生重复流水/成交
         DealContext ctx = new DealContext(dealNo, deal.getDealSeq(), deal.getStockCode(), deal.getDealPrice(),
                 deal.getDealQty(), deal.getBuyerOrderNo(), deal.getSellerOrderNo(),
                 deal.getBuyerUserId(), deal.getSellerUserId());
-        producer.resendOrderly(ctx, true);
-        producer.resendOrderly(ctx, false);
+        producer.syncSendDeal(ctx);
+        producer.syncSendDeal(ctx);
         Thread.sleep(3000);
 
         assertThat(dealRecordMapper.countByDealNo(dealNo)).isEqualTo(1);

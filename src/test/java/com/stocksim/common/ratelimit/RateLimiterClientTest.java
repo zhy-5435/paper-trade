@@ -45,8 +45,8 @@ class RateLimiterClientTest {
     void 放行与超频() {
         when(redisson.getRateLimiter(KEY)).thenReturn(limiter);
         when(limiter.tryAcquire(1)).thenReturn(true, false);
-        assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.ACQUIRED);
-        assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.REJECTED);
+        assertThat(client.tryAcquire(KEY, 1)).isEqualTo(RateLimiterClient.AcquireResult.ACQUIRED);
+        assertThat(client.tryAcquire(KEY, 1)).isEqualTo(RateLimiterClient.AcquireResult.REJECTED);
     }
 
     @Test
@@ -64,14 +64,14 @@ class RateLimiterClientTest {
                 .thenThrow(new RedisException("ERR Error running script ... RateLimiter is not initialized"))
                 .thenThrow(new IllegalStateException("RateLimiter is not initialized"))
                 .thenThrow(new RedisException("redis down"));
-        assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.NOT_INITIALIZED);
-        assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.NOT_INITIALIZED);
-        assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.UNAVAILABLE);
+        assertThat(client.tryAcquire(KEY, 1)).isEqualTo(RateLimiterClient.AcquireResult.NOT_INITIALIZED);
+        assertThat(client.tryAcquire(KEY, 1)).isEqualTo(RateLimiterClient.AcquireResult.NOT_INITIALIZED);
+        assertThat(client.tryAcquire(KEY, 1)).isEqualTo(RateLimiterClient.AcquireResult.UNAVAILABLE);
     }
 
     @Test
     void 获取限流器即异常归为不可用() {
         when(redisson.getRateLimiter(KEY)).thenThrow(new RedisException("redis down"));
-        assertThat(client.tryAcquire(KEY)).isEqualTo(RateLimiterClient.AcquireResult.UNAVAILABLE);
+        assertThat(client.tryAcquire(KEY, 1)).isEqualTo(RateLimiterClient.AcquireResult.UNAVAILABLE);
     }
 }

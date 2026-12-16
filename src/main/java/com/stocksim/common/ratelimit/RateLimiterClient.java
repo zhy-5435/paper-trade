@@ -48,10 +48,6 @@ public class RateLimiterClient {
         }
     }
 
-    public AcquireResult tryAcquire(String key) {
-        return tryAcquire(key, 1);
-    }
-
     public AcquireResult tryAcquire(String key, int permits) {
         try {
             return redisson.getRateLimiter(key).tryAcquire(permits) ? AcquireResult.ACQUIRED : AcquireResult.REJECTED;

@@ -9,7 +9,6 @@ import { formatDateTime } from '@/utils/format'
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  saved: [profile: Profile]
 }>()
 
 const auth = useAuthStore()
@@ -76,8 +75,9 @@ async function save(): Promise<void> {
     profile.value = updated
     auth.updateNickname(updated.nickname ?? '')
     ElMessage.success('资料已更新')
-    emit('saved', updated)
     visible.value = false
+  } catch {
+    // 错误已由 http 拦截器提示
   } finally {
     saving.value = false
   }

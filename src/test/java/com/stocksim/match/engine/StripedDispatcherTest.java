@@ -79,7 +79,6 @@ class StripedDispatcherTest {
     @BeforeEach
     void setUp() {
         properties = new MatchProperties();
-        properties.setEngine("striped");
         properties.setStripes(2);
         properties.setQueueCapacity(32);
         registry = new OrderRegistry();

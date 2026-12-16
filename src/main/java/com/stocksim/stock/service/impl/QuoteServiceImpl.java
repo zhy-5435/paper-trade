@@ -79,8 +79,7 @@ public class QuoteServiceImpl implements QuoteService {
             log.debug("行情缓存命中, stockCode={}", stockCode);
             return cached;
         }
-        StockQuote quote = stockQuoteMapper.selectOne(
-                new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getStockCode, stockCode));
+        StockQuote quote = selectQuote(stockCode);
         if (quote == null) {
             throw new BizException(ErrorCode.PARAM_ERROR, "行情不存在");
         }
@@ -110,12 +109,16 @@ public class QuoteServiceImpl implements QuoteService {
     }
 
     private QuoteResponse loadAuthoritative(String stockCode) {
-        StockQuote quote = stockQuoteMapper.selectOne(
-                new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getStockCode, stockCode));
+        StockQuote quote = selectQuote(stockCode);
         if (quote == null) {
             throw new BizException(ErrorCode.PARAM_ERROR, "行情不存在");
         }
         return toResponse(quote);
+    }
+
+    private StockQuote selectQuote(String stockCode) {
+        return stockQuoteMapper.selectOne(
+                new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getStockCode, stockCode));
     }
 
     /** 行情短 TTL + 随机打散防雪崩（Q1，对齐刷新间隔） */
@@ -191,12 +194,13 @@ public class QuoteServiceImpl implements QuoteService {
         if (stockQuoteMapper.accumulateDeal(stockCode, qty, amount) == 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "行情不存在");
         }
+        cacheClient.delete(CacheKeys.quote(stockCode));
+        eventPublisher.publishEvent(new QuoteChangedEvent(stockCode));
     }
 
     private boolean refreshOne(String stockCode) {
         for (int attempt = 0; attempt < MAX_CAS_RETRY; attempt++) {
-            StockQuote quote = stockQuoteMapper.selectOne(
-                    new LambdaQueryWrapper<StockQuote>().eq(StockQuote::getStockCode, stockCode));
+            StockQuote quote = selectQuote(stockCode);
             if (quote == null) {
                 return false;
             }

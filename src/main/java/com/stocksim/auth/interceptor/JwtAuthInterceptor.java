@@ -9,12 +9,12 @@ import io.jsonwebtoken.JwtException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.stereotype.Component;
-import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
 
 import java.io.IOException;
 
 @Component
-public class JwtAuthInterceptor implements HandlerInterceptor {
+public class JwtAuthInterceptor implements AsyncHandlerInterceptor {
 
     private final JwtService jwtService;
     private final ObjectMapper objectMapper;
@@ -46,7 +46,14 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
         UserContext.clear();
     }
 
+    @Override
+    public void afterConcurrentHandlingStarted(HttpServletRequest request, HttpServletResponse response,
+                                               Object handler) {
+        UserContext.clear();
+    }
+
     private void reject(HttpServletResponse response) throws IOException {
+        UserContext.clear();
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType("application/json;charset=UTF-8");
         response.getWriter().write(objectMapper.writeValueAsString(Result.fail(ErrorCode.UNAUTHORIZED)));

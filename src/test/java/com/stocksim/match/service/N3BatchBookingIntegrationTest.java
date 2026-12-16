@@ -28,8 +28,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 批次 B 微批记账集成验收：多笔成交共用一个事务，批量流水/状态日志/日汇总/任务置 2 与账务同提交。
  */
 @SpringBootTest(properties = {
-        "stocksim.deal.notify=sync",
-        "stocksim.match.engine=striped",
         "stocksim.match.test-mode=true",
         "stocksim.mq.test-mode=false",
         "stocksim.quote.refresh-interval-ms=3600000",
@@ -55,8 +53,6 @@ class N3BatchBookingIntegrationTest {
     private StockService stockService;
     @Autowired
     private RedisCacheClient cacheClient;
-    @Autowired
-    private DealFactService dealFactService;
     @Autowired
     private DealBookingBatchService batchService;
 
@@ -170,7 +166,7 @@ class N3BatchBookingIntegrationTest {
     private DealContext deal(long seq) {
         DealContext ctx = new DealContext("N3D" + IdWorker.getId(), seqBase + seq, stock,
                 new BigDecimal("9.90"), 100, buyOrderNo, sellOrderNo, buyer, seller);
-        dealFactService.recordDealFact(ctx);
+        DealFactTestSupport.record(jdbc, ctx);
         return ctx;
     }
 

@@ -67,54 +67,6 @@ class MatchSweeperTest {
         return o;
     }
 
-    @Test
-    void scansUnionOfQuoteAndUnfinishedSettlementDates() {
-        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
-        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of(D2));
-        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))
-                .thenReturn(List.of(order(1, "O1", "600000")));
-        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D2), eq(0L), anyInt()))
-                .thenReturn(List.of(order(2, "O2", "600001")));
-
-        sweeper.sweepOnce();
-
-        verify(dispatcher).dispatchSweep("600000", "O1");
-        verify(dispatcher).dispatchSweep("600001", "O2");
-    }
-
-    @Test
-    void cursorAdvancesAndWrapsWhenDateExhausted() {
-        properties.setSweeperBatchSize(2);
-        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
-        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
-        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(D1, 0L, 2))
-                .thenReturn(List.of(order(10, "O1", "600000"), order(20, "O2", "600000")));
-        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(D1, 20L, 2))
-                .thenReturn(List.of(order(30, "O3", "600000")));
-        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(D1, 0L, 2))
-                .thenReturn(List.of(order(10, "O1", "600000"), order(20, "O2", "600000")));
-
-        sweeper.sweepOnce();
-        sweeper.sweepOnce();
-        sweeper.sweepOnce();
-
-        verify(dispatcher, times(3)).dispatchSweep(eq("600000"), any());
-        verify(tradeOrderMapper).selectOpenByTradeDateAfterCursor(D1, 20L, 2);
-        verify(tradeOrderMapper, times(2)).selectOpenByTradeDateAfterCursor(D1, 0L, 2);
-    }
-
-    @Test
-    void triggersOncePerStock() {
-        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
-        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
-        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))
-                .thenReturn(List.of(order(1, "O1", "600000"), order(2, "O2", "600000")));
-
-        sweeper.sweepOnce();
-
-        verify(dispatcher, times(1)).dispatchSweep("600000", "O1");
-    }
-
     private TradeOrder fullOrder(long id, String orderNo, long entrustQty) {
         TradeOrder o = order(id, orderNo, "600000");
         o.setUserId(2L);
@@ -133,14 +85,76 @@ class MatchSweeperTest {
     }
 
     @Test
-    void stripedModeAggregatesOnlyMissingOrdersAndDispatchesEveryPositiveRemain() {
-        when(dispatcher.usesRegistry()).thenReturn(true);
+    void scansUnionOfQuoteAndUnfinishedSettlementDates() {
+        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
+        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of(D2));
+        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))
+                .thenReturn(List.of(fullOrder(1, "O1", 100)));
+        TradeOrder second = fullOrder(2, "O2", 100);
+        second.setStockCode("600001");
+        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D2), eq(0L), anyInt()))
+                .thenReturn(List.of(second));
+        when(dispatcher.contains("600000", "O1")).thenReturn(false);
+        when(dispatcher.contains("600001", "O2")).thenReturn(false);
+        when(dealRecordMapper.selectDealQtyByOrderNos(any())).thenReturn(List.of());
+
+        sweeper.sweepOnce();
+
+        ArgumentCaptor<OrderSnapshot> captor = ArgumentCaptor.forClass(OrderSnapshot.class);
+        verify(dispatcher, times(2)).dispatchSweep(captor.capture());
+        assertThat(captor.getAllValues()).extracting(OrderSnapshot::orderNo)
+                .containsExactly("O1", "O2");
+        verify(dispatcher).tick("600000");
+        verify(dispatcher).tick("600001");
+    }
+
+    @Test
+    void cursorAdvancesAndWrapsWhenDateExhausted() {
+        properties.setSweeperBatchSize(2);
+        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
+        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
+        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(D1, 0L, 2))
+                .thenReturn(List.of(fullOrder(10, "O1", 100), fullOrder(20, "O2", 100)));
+        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(D1, 20L, 2))
+                .thenReturn(List.of(fullOrder(30, "O3", 100)));
+        when(dispatcher.contains("600000", "O1")).thenReturn(true);
+        when(dispatcher.contains("600000", "O2")).thenReturn(true);
+        when(dispatcher.contains("600000", "O3")).thenReturn(true);
+
+        sweeper.sweepOnce();
+        sweeper.sweepOnce();
+        sweeper.sweepOnce();
+
+        verify(dispatcher, times(3)).tick("600000");
+        verify(dispatcher, never()).dispatchSweep(any(OrderSnapshot.class));
+        verify(tradeOrderMapper).selectOpenByTradeDateAfterCursor(D1, 20L, 2);
+        verify(tradeOrderMapper, times(2)).selectOpenByTradeDateAfterCursor(D1, 0L, 2);
+    }
+
+    @Test
+    void triggersOncePerStock() {
+        when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
+        when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
+        when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))
+                .thenReturn(List.of(fullOrder(1, "O1", 100), fullOrder(2, "O2", 100)));
+        when(dispatcher.contains("600000", "O1")).thenReturn(true);
+        when(dispatcher.contains("600000", "O2")).thenReturn(true);
+
+        sweeper.sweepOnce();
+
+        verify(dispatcher, times(1)).tick("600000");
+    }
+
+    @Test
+    void aggregatesOnlyMissingOrdersAndDispatchesEveryPositiveRemain() {
         when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
         when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
         when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))
                 .thenReturn(List.of(fullOrder(1, "O1", 100), fullOrder(2, "O2", 200),
                         fullOrder(3, "O3", 100)));
         when(dispatcher.contains("600000", "O1")).thenReturn(true);
+        when(dispatcher.contains("600000", "O2")).thenReturn(false);
+        when(dispatcher.contains("600000", "O3")).thenReturn(false);
         when(dealRecordMapper.selectDealQtyByOrderNos(List.of("O2", "O3")))
                 .thenReturn(List.of(dealQty("O2", 50), dealQty("O3", 100)));
 
@@ -150,14 +164,12 @@ class MatchSweeperTest {
         verify(dispatcher).dispatchSweep(captor.capture());
         assertThat(captor.getValue().orderNo()).isEqualTo("O2");
         assertThat(captor.getValue().qty()).isEqualTo(150);
-        verify(dispatcher, never()).dispatchSweep("600000", "O3");
         verify(dispatcher).tick("600000");
         verify(dealRecordMapper).selectDealQtyByOrderNos(List.of("O2", "O3"));
     }
 
     @Test
-    void stripedModeTicksRegisteredStockWithoutAggregation() {
-        when(dispatcher.usesRegistry()).thenReturn(true);
+    void ticksRegisteredStockWithoutAggregation() {
         when(stockQuoteMapper.selectTradeDates()).thenReturn(List.of(D1));
         when(settlementBatchMapper.selectUnfinishedTradeDates()).thenReturn(List.of());
         when(tradeOrderMapper.selectOpenByTradeDateAfterCursor(eq(D1), eq(0L), anyInt()))

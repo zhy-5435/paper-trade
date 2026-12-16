@@ -133,7 +133,6 @@ class StockServiceImplCacheTest {
 
     @Test
     void 新增股票加入布隆() {
-        when(stockInfoMapper.selectCount(any())).thenReturn(0L);
         CreateStockRequest request = new CreateStockRequest("600001", "新股票", 1, 1,
                 new BigDecimal("10.00"), new BigDecimal("0.10"), 100, LocalDate.of(2026, 1, 1));
 

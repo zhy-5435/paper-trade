@@ -270,7 +270,7 @@ final class StockMatchWorker implements Runnable {
                 case MatchCommand.TickCmd ignored -> matchLoop(ignored.stockCode());
                 case MatchCommand.StatusCmd status -> {
                     updateStatus(status.stockCode(), status.status());
-                    if (Integer.valueOf(1).equals(status.status())) {
+                    if (status.triggerMatch() && Integer.valueOf(1).equals(status.status())) {
                         matchLoop(status.stockCode());
                     }
                 }
@@ -335,7 +335,7 @@ final class StockMatchWorker implements Runnable {
                 DealDraft draft = new DealDraft(new DealContext(dealNo, seq, stockCode,
                         candidate.price(), candidate.qty(), candidate.bid().getOrderNo(),
                         candidate.ask().getOrderNo(), candidate.bid().getUserId(), candidate.ask().getUserId()),
-                        stripe, System.nanoTime(), MDC.get("traceId"));
+                        stripe, MDC.get("traceId"));
                 return journal.offer(draft);
             }, candidate -> {
                 book.reduce(candidate.bid(), candidate.qty());

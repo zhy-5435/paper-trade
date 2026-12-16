@@ -66,4 +66,19 @@ class JwtAuthInterceptorTest {
         interceptor.afterCompletion(request, response, new Object(), null);
         assertThat(UserContext.get()).isNull();
     }
+
+    @Test
+    void afterConcurrentHandlingStartedClearsContext() {
+        UserContext.set(new UserContext.LoginUser(42L, "user01", 1));
+        interceptor.afterConcurrentHandlingStarted(request, response, new Object());
+        assertThat(UserContext.get()).isNull();
+    }
+
+    @Test
+    void rejectedRequestClearsPreviousContext() throws Exception {
+        UserContext.set(new UserContext.LoginUser(7L, "stale", 1));
+        request.addHeader("Authorization", "Bearer garbage");
+        assertThat(interceptor.preHandle(request, response, new Object())).isFalse();
+        assertThat(UserContext.get()).isNull();
+    }
 }

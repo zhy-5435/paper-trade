@@ -16,6 +16,8 @@ import com.stocksim.common.BizNoGenerator;
 import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
+import com.stocksim.common.Pages;
+import com.stocksim.common.TradeCalendar;
 import com.stocksim.common.lock.LockProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -24,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -68,7 +71,12 @@ public class AccountServiceImpl implements AccountService {
         try {
             userAccountMapper.insert(account);
         } catch (DuplicateKeyException e) {
-            return findByUserId(userId);
+            // RR 快照重读仍是旧视图，并发开户重复主键须用当前读拿已提交账户
+            UserAccount concurrent = userAccountMapper.selectByUserIdForUpdate(userId);
+            if (concurrent == null) {
+                throw e;
+            }
+            return concurrent;
         }
         return account;
     }
@@ -93,7 +101,7 @@ public class AccountServiceImpl implements AccountService {
     @Override
     public PageResult<FlowResponse> listFlows(Long userId, long page, long size, Integer flowType) {
         Page<FundFlow> result = fundFlowMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
+                Pages.normalize(page, size),
                 new LambdaQueryWrapper<FundFlow>()
                         .eq(FundFlow::getUserId, userId)
                         .eq(flowType != null, FundFlow::getFlowType, flowType)
@@ -348,6 +356,7 @@ public class AccountServiceImpl implements AccountService {
         flow.setBizType(bizType);
         flow.setBizNo(bizNo);
         flow.setRemark(remark);
+        flow.setCreateTime(LocalDateTime.now(TradeCalendar.ZONE));
         return flow;
     }
 

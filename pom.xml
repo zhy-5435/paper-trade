@@ -22,7 +22,6 @@
     <mybatis-plus.version>3.5.7</mybatis-plus.version>
     <jjwt.version>0.12.6</jjwt.version>
     <knife4j.version>4.4.0</knife4j.version>
-    <hutool.version>5.8.29</hutool.version>
     <redisson.version>3.25.0</redisson.version>
     <rocketmq-spring.version>2.3.1</rocketmq-spring.version>
   </properties>
@@ -84,12 +83,6 @@
       <groupId>com.github.xiaoymin</groupId>
       <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
       <version>${knife4j.version}</version>
-    </dependency>
-
-    <dependency>
-      <groupId>cn.hutool</groupId>
-      <artifactId>hutool-all</artifactId>
-      <version>${hutool.version}</version>
     </dependency>
 
     <!-- 3.25.0 对应 redisson-spring-data-32，适配 Boot 3.2 / Redis 5.0+（R8） -->

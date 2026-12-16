@@ -65,9 +65,12 @@ class OrderServiceLockTest {
     @Test
     void 账户锁超时_下单5001且不开事务() throws InterruptedException {
         TradeProperties tradeProperties = new TradeProperties();
-        OrderServiceImpl service = new OrderServiceImpl(tradeOrderMapper, stockService, quoteService,
-                accountService, positionService, new FeeCalculator(tradeProperties), bizNoGenerator,
-                tradeProperties, transactionTemplate, eventPublisher, lockProvider, orderStatusLogMapper, stats);
+        OrderAcceptanceValidator validator = new OrderAcceptanceValidator(tradeProperties, stockService,
+                quoteService, positionService, new FeeCalculator(tradeProperties), lockProvider);
+        OrderServiceImpl service = new OrderServiceImpl(tradeOrderMapper, accountService, positionService,
+                bizNoGenerator, validator, new OrderQueryService(tradeOrderMapper),
+                new OrderLifecycleService(tradeOrderMapper, orderStatusLogMapper), transactionTemplate,
+                eventPublisher, stats);
         when(stockService.getStock("600000")).thenReturn(new StockResponse("600000", "浦发银行", 1, 1,
                 new BigDecimal("10.00"), new BigDecimal("0.10"), 100, 1, LocalDate.of(2020, 1, 1)));
         when(quoteService.getQuoteAuthoritative("600000")).thenReturn(new QuoteResponse("600000", LocalDate.of(2026, 11, 16),

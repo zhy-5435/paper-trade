@@ -32,8 +32,6 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(properties = {
-        "stocksim.deal.notify=sync",
-        "stocksim.match.engine=striped",
         "stocksim.match.test-mode=true",
         "stocksim.mq.test-mode=false",
         "stocksim.quote.refresh-interval-ms=3600000",
@@ -57,8 +55,6 @@ class N2MergedBookingIntegrationTest {
     private StockService stockService;
     @Autowired
     private RedisCacheClient cacheClient;
-    @Autowired
-    private DealFactService dealFactService;
     @Autowired
     private DealBookingMergedService mergedService;
 
@@ -146,7 +142,7 @@ class N2MergedBookingIntegrationTest {
     @Test
     void failedSideIsSkippedAndOtherSideStillBooked() {
         DealContext ctx = deal("9.90");
-        dealFactService.recordDealFact(ctx);
+        DealFactTestSupport.record(jdbc, ctx);
         jdbc.update("UPDATE deal_booking_task SET status=3 WHERE deal_no=? AND side=1", ctx.dealNo());
 
         mergedService.bookBoth(ctx);
@@ -162,7 +158,7 @@ class N2MergedBookingIntegrationTest {
     void deterministicBuyFailureMarksBuyManualAndCommitsSell() {
         jdbc.update("UPDATE user_account SET balance=0.00,frozen_amount=0.00,total_asset=0.00 WHERE user_id=?", buyer);
         DealContext ctx = deal("9.90");
-        dealFactService.recordDealFact(ctx);
+        DealFactTestSupport.record(jdbc, ctx);
 
         mergedService.bookBoth(ctx);
 
@@ -197,8 +193,8 @@ class N2MergedBookingIntegrationTest {
                         buy1, sell1, buyer, seller);
                 DealContext second = new DealContext(dealNo(), System.nanoTime(), stock, new BigDecimal("9.90"), 100,
                         buy2, sell2, seller, buyer);
-                dealFactService.recordDealFact(first);
-                dealFactService.recordDealFact(second);
+                DealFactTestSupport.record(jdbc, first);
+                DealFactTestSupport.record(jdbc, second);
 
                 CountDownLatch start = new CountDownLatch(1);
                 List<Future<Void>> futures = new ArrayList<>(2);
@@ -275,7 +271,7 @@ class N2MergedBookingIntegrationTest {
     private DealContext deal(String price) {
         DealContext ctx = new DealContext(dealNo(), System.nanoTime(), stock, new BigDecimal(price), 100,
                 buyOrderNo, sellOrderNo, buyer, seller);
-        dealFactService.recordDealFact(ctx);
+        DealFactTestSupport.record(jdbc, ctx);
         return ctx;
     }
 

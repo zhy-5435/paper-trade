@@ -49,7 +49,7 @@ public class OrderCancelCore {
             try {
                 Boolean done = transactionTemplate.execute(status -> {
                     TradeOrder cur = tradeOrderMapper.selectByOrderNoForUpdate(orderNo);
-                    if (cur == null || !isOpen(cur)) {
+                    if (cur == null || !OrderStateMachine.isOpen(cur)) {
                         throw new BizException(ErrorCode.CANCEL_NOT_ALLOWED, "当前状态不允许撤单");
                     }
                     assertNoInFlight(cur);
@@ -79,7 +79,7 @@ public class OrderCancelCore {
             try {
                 Integer result = transactionTemplate.execute(status -> {
                     TradeOrder cur = tradeOrderMapper.selectByOrderNoForUpdate(orderNo);
-                    if (cur == null || !isOpen(cur)) {
+                    if (cur == null || !OrderStateMachine.isOpen(cur)) {
                         return 0;
                     }
                     if (dealRecordMapper.sumDealQtyByOrderNo(orderNo) != cur.getMatchedQty()) {
@@ -127,10 +127,5 @@ public class OrderCancelCore {
         update.setFrozenAmount(BigDecimal.ZERO);
         update.setFrozenQty(0L);
         return update;
-    }
-
-    private static boolean isOpen(TradeOrder order) {
-        return order.getStatus() == OrderStateMachine.PENDING
-                || order.getStatus() == OrderStateMachine.PARTIAL_FILLED;
     }
 }

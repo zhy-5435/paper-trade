@@ -78,7 +78,7 @@ function seedFlows() {
     for (let j = 0; j < stocks.length; j++) {
       const stock = stocks[j];
       const positionId = 940000001n + BigInt(i * stocks.length + j);
-      const cost = (BigInt(Math.round(Number(stock.price) * 100)) * 1000000n).toString();
+      const cost = (BigInt(Math.round(Number(stock.price) * 100)) * 10000n).toString();
       positions.push(`(${positionId},${userId},'${stock.code}',1000000,0,0,NULL,${cost}.00,${stock.price},NULL,0.00,0.00,0.0000,0,NOW(3),NOW(3),0)`);
       const positionFlowId = 950000001n + BigInt(i * stocks.length + j);
       positionFlows.push(`(${positionFlowId},'RPSEEDP${String(i * stocks.length + j + 1).padStart(7, '0')}',${userId},'${stock.code}',3,1000000,0,NULL,0,1000000,0,0,0.00,${cost}.00,'RP-M0-SEED',NOW(3))`);
@@ -127,14 +127,22 @@ function snapshotOriginals() {
 
 function restoreOriginals() {
   const val = (v) => v === 'NULL' ? 'NULL' : `'${v.replaceAll("'", "''")}'`;
-  const quotes = fs.readFileSync(path.join(perfDir, 'quotes-before.tsv'), 'utf8').trim();
-  for (const line of quotes.split('\n').filter(Boolean)) {
-    const q = line.split('\t');
-    sql(`UPDATE stock_quote SET id=${q[0]},stock_code=${val(q[1])},trade_date=${val(q[2])},pre_close_price=${q[3] === 'NULL' ? 'NULL' : q[3]},open_price=${q[4] === 'NULL' ? 'NULL' : q[4]},latest_price=${q[5]},high_price=${q[6] === 'NULL' ? 'NULL' : q[6]},low_price=${q[7] === 'NULL' ? 'NULL' : q[7]},limit_up_price=${q[8]},limit_down_price=${q[9]},total_volume=${q[10]},total_amount=${q[11]},change_ratio=${q[12]},quote_time=${val(q[13])},version=${q[14]},create_time=${val(q[15])},update_time=${val(q[16])} WHERE stock_code=${val(q[1])};`);
+  const quoteFile = path.join(perfDir, 'quotes-before.tsv');
+  if (fs.existsSync(quoteFile)) {
+    const quotes = fs.readFileSync(quoteFile, 'utf8').trim();
+    for (const line of quotes.split('\n').filter(Boolean)) {
+      const q = line.split('\t');
+      sql(`UPDATE stock_quote SET id=${q[0]},stock_code=${val(q[1])},trade_date=${val(q[2])},pre_close_price=${q[3] === 'NULL' ? 'NULL' : q[3]},open_price=${q[4] === 'NULL' ? 'NULL' : q[4]},latest_price=${q[5]},high_price=${q[6] === 'NULL' ? 'NULL' : q[6]},low_price=${q[7] === 'NULL' ? 'NULL' : q[7]},limit_up_price=${q[8]},limit_down_price=${q[9]},total_volume=${q[10]},total_amount=${q[11]},change_ratio=${q[12]},quote_time=${val(q[13])},version=${q[14]},create_time=${val(q[15])},update_time=${val(q[16])} WHERE stock_code=${val(q[1])};`);
+    }
   }
-  const admin = fs.readFileSync(path.join(perfDir, 'admin-before.tsv'), 'utf8').trim().split('\t');
-  sql(`UPDATE sys_user SET last_login_time=${admin[1] === 'NULL' ? 'NULL' : val(admin[1])},version=${admin[2]},create_time=${val(admin[3])},update_time=${val(admin[4])} WHERE id=${admin[0]};
-       DELETE FROM sys_operation_log WHERE id>${fs.readFileSync(path.join(perfDir, 'audit-before.txt'), 'utf8').trim()};`);
+  const adminFile = path.join(perfDir, 'admin-before.tsv');
+  const auditFile = path.join(perfDir, 'audit-before.txt');
+  if (fs.existsSync(adminFile)) {
+    const admin = fs.readFileSync(adminFile, 'utf8').trim().split('\t');
+    const audit = fs.existsSync(auditFile) ? fs.readFileSync(auditFile, 'utf8').trim() : null;
+    sql(`UPDATE sys_user SET last_login_time=${admin[1] === 'NULL' ? 'NULL' : val(admin[1])},version=${admin[2]},create_time=${val(admin[3])},update_time=${val(admin[4])} WHERE id=${admin[0]};`);
+    if (audit !== null) sql(`DELETE FROM sys_operation_log WHERE id>${audit};`);
+  }
 }
 
 function assertIsolated() {

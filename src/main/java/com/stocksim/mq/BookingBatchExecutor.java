@@ -7,7 +7,6 @@ import com.stocksim.match.service.DealBookingBatchService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.stereotype.Component;
 
@@ -27,7 +26,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 批次非确定性失败本地退避重试，耗尽后丢弃本地批次并计数，DB 任务仍为 1 由补偿恢复。
  */
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class BookingBatchExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(BookingBatchExecutor.class);
@@ -40,7 +38,6 @@ public class BookingBatchExecutor {
     /** dealNo 首次入队到整批终态之间去重；崩溃后由 DB 待记账任务恢复。 */
     private final ConcurrentHashMap.KeySetView<String, Boolean> inflightDealNos = ConcurrentHashMap.newKeySet();
     private final AtomicInteger totalDepth = new AtomicInteger();
-    private volatile boolean closing;
 
     public BookingBatchExecutor(BookingBatchProperties properties, DealBookingBatchService batchService,
                                 MatchStats stats, ObjectProvider<MqTestHooks> testHooks) {
@@ -59,12 +56,13 @@ public class BookingBatchExecutor {
         Entry entry = new Entry(ctx, System.nanoTime());
         while (true) {
             Lane lane = lanes.computeIfAbsent(ctx.stockCode(), this::newLane);
+            totalDepth.incrementAndGet();
             if (lane.enqueue(entry)) {
-                totalDepth.incrementAndGet();
                 stats.batchEnqueue(true);
                 stats.batchQueue(totalDepth.get(), oldestAgeMs());
                 return true;
             }
+            totalDepth.decrementAndGet();
             if (lane.isRetired()) {
                 lanes.remove(ctx.stockCode(), lane);
                 continue;
@@ -85,7 +83,7 @@ public class BookingBatchExecutor {
 
     private void runLane(String stockCode, Lane lane) {
         try {
-            while (!closing) {
+            while (true) {
                 Entry first = lane.queue.poll(properties.getIdleTimeoutMs(), TimeUnit.MILLISECONDS);
                 if (first == null) {
                     if (lane.retireIfEmpty()) {

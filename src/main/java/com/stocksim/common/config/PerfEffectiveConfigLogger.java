@@ -1,6 +1,5 @@
 package com.stocksim.common.config;
 
-import com.stocksim.common.properties.AcceptGroupCommitProperties;
 import com.stocksim.common.properties.BookingBatchProperties;
 import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.common.properties.MqProperties;
@@ -32,12 +31,11 @@ public class PerfEffectiveConfigLogger {
     private final MqProperties mq;
     private final DataSource dataSource;
     private final Environment environment;
-    private final AcceptGroupCommitProperties acceptGroupCommit;
     private final long compensateIntervalMs;
 
     public PerfEffectiveConfigLogger(PerfProperties perf, BookingBatchProperties bookingBatch,
                                      MatchProperties match, MqProperties mq, DataSource dataSource,
-                                     Environment environment, AcceptGroupCommitProperties acceptGroupCommit,
+                                     Environment environment,
                                      @Value("${stocksim.mq.compensate-interval-ms:5000}") long compensateIntervalMs) {
         this.perf = perf;
         this.bookingBatch = bookingBatch;
@@ -45,7 +43,6 @@ public class PerfEffectiveConfigLogger {
         this.mq = mq;
         this.dataSource = dataSource;
         this.environment = environment;
-        this.acceptGroupCommit = acceptGroupCommit;
         this.compensateIntervalMs = compensateIntervalMs;
     }
 
@@ -59,18 +56,15 @@ public class PerfEffectiveConfigLogger {
         }
         log.info("[perf-effective-config] profiles={}; A1.journalBatchOpenLock={}; A2.mergedAccountSettlement={}; "
                         + "B.bookingBatch.enabled={} (maxSize={}, maxWaitMs={}, queueCapacity={}, retryAttempts={}); "
-                        + "match.engine={} (stripes={}, journal.batchSize={}, journal.lingerMs={}); "
+                        + "match.stripes={} (journal.batchSize={}, journal.lingerMs={}); "
                         + "mq.dealHashKey={}, mq.topic={}, mq.dealConsumerGroup={}, mq.compensateIntervalMs={}, mq.compensateBatchSize={}; "
-                        + "H2.acceptGroupCommit={} (maxSize={}, maxWaitMs={}, queueCapacity={}, responseTimeoutMs={}); "
                         + "hikari: {}",
                 Arrays.toString(environment.getActiveProfiles()),
                 perf.isJournalBatchOpenLock(), perf.isMergedAccountSettlement(),
                 bookingBatch.isEnabled(), bookingBatch.getMaxSize(), bookingBatch.getMaxWaitMs(),
                 bookingBatch.getQueueCapacity(), bookingBatch.getRetryAttempts(),
-                match.getEngine(), match.getStripes(), match.getJournal().getBatchSize(), match.getJournal().getLingerMs(),
+                match.getStripes(), match.getJournal().getBatchSize(), match.getJournal().getLingerMs(),
                 mq.getDealHashKey(), mq.getTopic(), mq.getDealConsumerGroup(), compensateIntervalMs, mq.getCompensateBatchSize(),
-                acceptGroupCommit.isEnabled(), acceptGroupCommit.getMaxSize(), acceptGroupCommit.getMaxWaitMs(),
-                acceptGroupCommit.getQueueCapacity(), acceptGroupCommit.getResponseTimeoutMs(),
                 hikari);
     }
 }

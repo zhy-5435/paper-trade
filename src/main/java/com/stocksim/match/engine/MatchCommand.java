@@ -34,7 +34,8 @@ public sealed interface MatchCommand permits MatchCommand.NewOrderCmd, MatchComm
     record TickCmd(String stockCode, String traceId) implements MatchCommand {
     }
 
-    record StatusCmd(String stockCode, Integer status, String traceId) implements MatchCommand {
+    record StatusCmd(String stockCode, Integer status, String traceId, boolean triggerMatch)
+            implements MatchCommand {
     }
 
     record BarrierCmd(String traceId, CompletableFuture<Void> future) implements MatchCommand {

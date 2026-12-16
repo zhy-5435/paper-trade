@@ -21,7 +21,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.SmartLifecycle;
@@ -40,7 +39,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, ApplicationListener<ApplicationReadyEvent> {
 
     private static final Logger log = LoggerFactory.getLogger(StripedDispatcher.class);
@@ -174,7 +172,7 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
 
     private void applyStockStatus(String stockCode, Integer status) {
         stockStatusReader.update(stockCode, status);
-        offer(new MatchCommand.StatusCmd(stockCode, status, MDC.get("traceId")));
+        offer(new MatchCommand.StatusCmd(stockCode, status, MDC.get("traceId"), !suspended));
     }
 
     @Override
@@ -184,14 +182,9 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     }
 
     @Override
-    public void dispatchSweep(String stockCode, String orderNo) {
-        activeStocks.add(stockCode);
-        offer(new MatchCommand.SweepOrderCmd(stockCode, orderNo, MDC.get("traceId")));
-    }
-
-    @Override
     public void dispatchSweep(OrderSnapshot snapshot) {
-        dispatchSweep(snapshot.stockCode(), snapshot.orderNo());
+        activeStocks.add(snapshot.stockCode());
+        offer(new MatchCommand.SweepOrderCmd(snapshot.stockCode(), snapshot.orderNo(), MDC.get("traceId")));
     }
 
     @Override
@@ -247,16 +240,6 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
     }
 
     @Override
-    public boolean usesRegistry() {
-        return true;
-    }
-
-    @Override
-    public boolean isAsync() {
-        return true;
-    }
-
-    @Override
     public CompletableFuture<OrderResponse> submitCancel(Long userId, String stockCode, String orderNo) {
         CompletableFuture<OrderResponse> future = new CompletableFuture<>();
         MatchCommand command = new MatchCommand.CancelCmd(orderNo, stockCode, userId, MDC.get("traceId"), future);
@@ -274,11 +257,6 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
             future.completeExceptionally(new BizException(ErrorCode.MATCH_CONFLICT, "撤单繁忙，请重试"));
         }
         return future;
-    }
-
-    @Override
-    public void removeFromBook(String stockCode, String orderNo) {
-        throw new IllegalStateException("striped book can only be changed by its owner worker");
     }
 
     @Override
@@ -366,11 +344,6 @@ public class StripedDispatcher implements MatchDispatcher, SmartLifecycle, Appli
             tick(stockCode);
         }
         log.info("striped fail-stop 恢复完成: 重建后恢复撮合, 股票 {} 只", activeStocks.size());
-    }
-
-    @Override
-    public MatchStats stats() {
-        return stats;
     }
 
     public Map<String, Object> statsSnapshot() {

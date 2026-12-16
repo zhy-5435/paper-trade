@@ -44,7 +44,7 @@ import java.util.stream.Collectors;
  * 第一轮最小日切（R1规划§6.8），SET-01 起以 settlement_batch 驱动：
  * 同一 closeDate 只建一个批次（uk_trade_date），settle_step 记录进度，中断重跑从下一步续做；
  * 无参调用只续做未完成批次，开启新日切需显式指定 closeDate，重复触发幂等跳过。
- * 第四轮原地扩展七步（不搬家）。
+ * 当前三步：过期撤单、行情日切、T+1 当日买入清零（SET-01 批次表驱动）。
  */
 @Service
 public class SettlementService {

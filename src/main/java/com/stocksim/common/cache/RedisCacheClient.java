@@ -75,6 +75,9 @@ public class RedisCacheClient {
     }
 
     public void set(String key, Object value, long ttlMs) {
+        if (value == null) {
+            return;
+        }
         try {
             RBucket<Object> bucket = redisson.getBucket(key, codecFor(value.getClass()));
             bucket.set(value, ttlMs, TimeUnit.MILLISECONDS);
@@ -165,7 +168,7 @@ public class RedisCacheClient {
     }
 
     /** @return false 表示重建期间有新失败（覆盖不完整），保持降级等下一轮 */
-    public boolean markBloomHealthyIfUnchanged(String key, long expectedVersion) {
+    public synchronized boolean markBloomHealthyIfUnchanged(String key, long expectedVersion) {
         if (bloomFailureVersion.get() != expectedVersion) {
             return false;
         }
@@ -177,7 +180,7 @@ public class RedisCacheClient {
         return degradedBlooms.contains(key);
     }
 
-    private void markDegraded(String key) {
+    private synchronized void markDegraded(String key) {
         degradedBlooms.add(key);
         bloomFailureVersion.incrementAndGet();
     }

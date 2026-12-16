@@ -14,12 +14,13 @@ import com.stocksim.match.mapper.DealBookingTaskMapper;
 import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.match.notify.JournalDealNotifier;
 import com.stocksim.order.mapper.TradeOrderMapper;
+import com.stocksim.stock.event.QuoteChangedEvent;
 import com.stocksim.stock.mapper.StockQuoteMapper;
 import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -42,7 +43,6 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class DealJournal {
 
     private static final Logger log = LoggerFactory.getLogger(DealJournal.class);
@@ -58,6 +58,7 @@ public class DealJournal {
     private final MatchStats stats;
     private final JournalDealNotifier notifier;
     private final AlertNotifier alertNotifier;
+    private final ApplicationEventPublisher eventPublisher;
     private final MatchTestHooks testHooks;
     private final BlockingQueue<DealDraft> queue;
     private final AtomicInteger pendingDrafts = new AtomicInteger();
@@ -74,6 +75,7 @@ public class DealJournal {
                        DealBookingTaskMapper bookingTaskMapper, TradeOrderMapper tradeOrderMapper,
                        StockQuoteMapper stockQuoteMapper, TransactionTemplate transactionTemplate,
                        MatchStats stats, JournalDealNotifier notifier, AlertNotifier alertNotifier,
+                       ApplicationEventPublisher eventPublisher,
                        ObjectProvider<MatchTestHooks> testHooks) {
         this.properties = properties;
         this.perfProperties = perfProperties;
@@ -85,6 +87,7 @@ public class DealJournal {
         this.stats = stats;
         this.notifier = notifier;
         this.alertNotifier = alertNotifier;
+        this.eventPublisher = eventPublisher;
         this.testHooks = testHooks.getIfAvailable();
         this.queue = new ArrayBlockingQueue<>(properties.getJournal().getQueueCapacity());
     }
@@ -381,6 +384,7 @@ public class DealJournal {
             if (stockQuoteMapper.accumulateDeal(entry.getKey(), total.qty, total.amount) != 1) {
                 throw new BizException(ErrorCode.PARAM_ERROR, "行情不存在: " + entry.getKey());
             }
+            eventPublisher.publishEvent(new QuoteChangedEvent(entry.getKey()));
         }
     }
 

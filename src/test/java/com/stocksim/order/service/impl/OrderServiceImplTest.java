@@ -97,10 +97,16 @@ class OrderServiceImplTest {
     @BeforeEach
     void setUp() {
         tradeProperties = new TradeProperties();
+        orderService = newService(stats);
+    }
+
+    private OrderServiceImpl newService(MatchStats matchStats) {
         FeeCalculator feeCalculator = new FeeCalculator(tradeProperties);
-        orderService = new OrderServiceImpl(tradeOrderMapper, stockService, quoteService, accountService,
-                positionService, feeCalculator, bizNoGenerator, tradeProperties, transactionTemplate, eventPublisher,
-                new LocalLockProvider(), orderStatusLogMapper, stats);
+        OrderAcceptanceValidator validator = new OrderAcceptanceValidator(tradeProperties, stockService, quoteService,
+                positionService, feeCalculator, new LocalLockProvider());
+        return new OrderServiceImpl(tradeOrderMapper, accountService, positionService, bizNoGenerator, validator,
+                new OrderQueryService(tradeOrderMapper), new OrderLifecycleService(tradeOrderMapper, orderStatusLogMapper),
+                transactionTemplate, eventPublisher, matchStats);
     }
 
     private void txRunsCallback() {
@@ -214,10 +220,8 @@ class OrderServiceImplTest {
     @Test
     void 纯受理计时在事务提交时结束且早于提交后监听() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MatchStats realStats = new MatchStats(registry, new MatchProperties());
-        OrderServiceImpl service = new OrderServiceImpl(tradeOrderMapper, stockService, quoteService, accountService,
-                positionService, new FeeCalculator(tradeProperties), bizNoGenerator, tradeProperties,
-                transactionTemplate, eventPublisher, new LocalLockProvider(), orderStatusLogMapper, realStats);
+        MatchStats realStats = new MatchStats(registry);
+        OrderServiceImpl service = newService(realStats);
         AtomicBoolean pureRecordedBeforeListener = new AtomicBoolean();
         when(transactionTemplate.execute(any())).thenAnswer(inv -> {
             TransactionSynchronizationManager.initSynchronization();

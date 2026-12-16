@@ -8,6 +8,7 @@ import com.stocksim.common.BizException;
 import com.stocksim.common.BookingInvariantException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.PageResult;
+import com.stocksim.common.Pages;
 import com.stocksim.position.dto.PositionFlowResponse;
 import com.stocksim.position.dto.PositionResponse;
 import com.stocksim.position.entity.PositionFlow;
@@ -63,7 +64,7 @@ public class PositionServiceImpl implements PositionService {
     @Override
     public PageResult<PositionFlowResponse> listFlows(Long userId, long page, long size, String stockCode) {
         Page<PositionFlow> result = positionFlowMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
+                Pages.normalize(page, size),
                 new LambdaQueryWrapper<PositionFlow>()
                         .eq(PositionFlow::getUserId, userId)
                         .eq(stockCode != null && !stockCode.isBlank(), PositionFlow::getStockCode, stockCode)
@@ -138,6 +139,9 @@ public class PositionServiceImpl implements PositionService {
                          BigDecimal fee, BigDecimal dealPrice, String flowNo, String bizNo,
                          List<PositionFlow> sink) {
         requirePositiveQty(qty);
+        if (tradeDate == null) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "行情交易日缺失");
+        }
         if (dealAmount == null || dealAmount.signum() < 0 || fee == null || fee.signum() < 0) {
             throw new BizException(ErrorCode.PARAM_ERROR, "成交金额或费用非法");
         }

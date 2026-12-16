@@ -2,8 +2,6 @@ package com.stocksim.order.service;
 
 import com.stocksim.common.PageResult;
 import com.stocksim.order.dto.BatchOrderResult;
-import com.stocksim.order.dto.CoalescedOrderRequest;
-import com.stocksim.order.dto.CoalescedOrderResult;
 import com.stocksim.order.dto.CreateOrderRequest;
 import com.stocksim.order.dto.OrderResponse;
 import com.stocksim.order.entity.OrderStatusLog;
@@ -18,13 +16,6 @@ public interface OrderService {
     OrderResponse createOrder(Long userId, CreateOrderRequest request);
 
     List<BatchOrderResult> createOrders(Long userId, List<CreateOrderRequest> requests);
-
-    /**
-     * H2 跨用户组批受理：整批一个事务一次 COMMIT，逐单保存点隔离失败，撮合投递仍为 AFTER_COMMIT。
-     * 批内涉及的全部用户账户锁按 userId 升序获取（全局一致加锁序，避免与单笔/批量/撤单路径死锁）。
-     * 业务失败只影响该单并以 BizException 回传；锁获取失败或系统异常向外抛出，由协调器决定整批降级。
-     */
-    List<CoalescedOrderResult> createCoalesced(List<CoalescedOrderRequest> requests);
 
     PageResult<OrderResponse> listOrders(Long userId, long page, long size, Integer status,
                                          LocalDateTime startTime, LocalDateTime endTime);

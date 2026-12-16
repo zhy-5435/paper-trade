@@ -306,6 +306,16 @@ class PositionServiceImplTest {
     }
 
     @Test
+    void 买入tradeDate为空_抛1001() {
+        assertThatThrownBy(() -> positionService.addOnBuy(3L, "600000", 100, null,
+                new BigDecimal("1000.00"), new BigDecimal("5.00"), new BigDecimal("10.00"), "D1B1", "D1"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode().getCode())
+                .isEqualTo(1001);
+        verify(positionFlowMapper, never()).insertBatch(any());
+    }
+
+    @Test
     void 冻结流水写入0行_单次即抛5001() {
         when(userPositionMapper.freezeForOrder(3L, "600000", 200, D1)).thenReturn(1);
         when(positionFlowMapper.insertFreezeFlow(anyLong(), eq("O1P4"), eq(3L), eq("600000"), eq(200L), eq("O1")))

@@ -1,0 +1,27 @@
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 40
+      minimum-idle: 10
+  tomcat:
+    accept-count: 500
+
+stocksim:
+  perf:
+    journal-batch-open-lock: true
+    merged-account-settlement: true
+  quote:
+    refresh-interval-ms: 3600000
+  trade:
+    session-check-enabled: false
+  rate-limit:
+    enabled: false
+  match:
+    test-mode: true
+  booking:
+    batch:
+      enabled: true
+  mq:
+    test-mode: true
+    compensate-interval-ms: 60000
+    compensate-batch-size: 5000

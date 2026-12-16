@@ -17,7 +17,6 @@ import com.stocksim.position.mapper.PositionFlowMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -41,7 +40,6 @@ import java.util.concurrent.atomic.AtomicLong;
  * 非确定性异常使整批回滚，任务保持 1，由执行器退避重试或补偿恢复。
  */
 @Service
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class DealBookingBatchService {
 
     private static final Logger log = LoggerFactory.getLogger(DealBookingBatchService.class);

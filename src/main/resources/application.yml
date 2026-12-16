@@ -101,22 +101,12 @@ stocksim:
     commission-min: 5
     stamp-tax-rate: 0.0005
   perf:
-    # A1/A2 减量开关：G3 统一诊断验证 A1+A2+B 组合全链路 +22.4%（161.36→197.58 成交/s），
-    # 正确性 480 单测 + 25 门控 IT + 三组压测对账全 0，故标准配置启用。回退改回 false 即可。
+    # A1/A2 减量开关：标准配置启用，回退改回 false 即可。
     journal-batch-open-lock: true
     merged-account-settlement: true
-    accept-group-commit:
-      # H2 受理端独立下单 group commit：跨请求攒批一次 COMMIT，摊销 fsync。
-      # 默认关闭（G5 验收前）；关闭时下单路径与历史实现零差异。回退改回 false 即可。
-      enabled: false
-      max-size: 16
-      max-wait-ms: 2
-      queue-capacity: 4096
-      response-timeout-ms: 10000
   booking:
     batch:
-      # 批次 B 记账微批：G3 验证 booking p99 显著下降且热点下单 p99 未恶化，标准配置启用。
-      # max-size=1 等价关闭攒批但保留执行器；enabled=false 回退逐成交 bookBoth()。
+      # 记账微批标准开关：默认启用合并事务批次落库；enabled=false 回退逐成交 bookBoth()。
       enabled: true
       max-size: 16
       max-wait-ms: 2
@@ -136,11 +126,7 @@ stocksim:
       enabled: true
       ttl-ms: 1000
       max-size: 10000
-  deal:
-    # 成交回报实现切换：sync|mq（Q11）。M4 起默认 mq；切回 sync 走第一轮同步基线
-    notify: mq
   match:
-    engine: striped
     stripes: 4
     queue-capacity: 10000
     sweeper-interval-ms: 1000
@@ -167,10 +153,6 @@ stocksim:
     quote-per-second: 20
   mq:
     topic: STOCKSIM_DEAL_BOOKING
-    buy-tag: BUY
-    sell-tag: SELL
-    buy-consumer-group: stocksim-buy-consumer
-    sell-consumer-group: stocksim-sell-consumer
     max-reconsume-times: 5
     deal-consume-thread-min: 16
     deal-consume-thread-max: 32

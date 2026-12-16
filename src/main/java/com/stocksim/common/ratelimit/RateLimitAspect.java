@@ -81,10 +81,9 @@ public class RateLimitAspect {
                     throw new BizException(ErrorCode.RATE_LIMITED);
                 }
             }
-        } else {
-            // Redis 不可用：冷却期内不再逐请求打超时，直接走本机兜底
-            redisRetryAfterMs = System.currentTimeMillis() + REDIS_RETRY_COOLDOWN_MS;
         }
+        // Redis 不可用（含重建后仍失败）：冷却期内不再逐请求打超时，直接走本机兜底
+        redisRetryAfterMs = System.currentTimeMillis() + REDIS_RETRY_COOLDOWN_MS;
         return degrade(key, rate, permits, pjp);
     }
 

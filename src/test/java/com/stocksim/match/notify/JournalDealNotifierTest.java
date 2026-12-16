@@ -70,8 +70,6 @@ class JournalDealNotifierTest {
         notifier.onDealCommitted(context());
 
         verify(producer).asyncSendDeal(context());
-        verify(producer, org.mockito.Mockito.never())
-                .asyncSendOrderlyByUser(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     private DealContext context() {

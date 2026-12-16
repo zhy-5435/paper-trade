@@ -1,6 +1,5 @@
 package com.stocksim.match.engine;
 
-import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.match.entity.DealBookingTask;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -15,8 +14,7 @@ class MatchStatsTest {
     @Test
     void recordsFourLatencyMetricsAndRemovesCompletedDeal() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MatchProperties properties = new MatchProperties();
-        MatchStats stats = new MatchStats(registry, properties);
+        MatchStats stats = new MatchStats(registry);
 
         stats.recordAccept(stats.startAccept(), true);
         stats.recordAcceptPure(stats.startAcceptPure(), true);
@@ -48,7 +46,7 @@ class MatchStatsTest {
     @Test
     void duplicateFactDoesNotCreatePendingBooking() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MatchStats stats = new MatchStats(registry, new MatchProperties());
+        MatchStats stats = new MatchStats(registry);
 
         stats.recordFactCommit("D1", stats.startFactCommit(), "duplicate");
         stats.recordBookingCommitted("D1", DealBookingTask.SIDE_BUY);
@@ -62,7 +60,7 @@ class MatchStatsTest {
     @Test
     void duplicateBatchRegistersPendingBookingForUncertainCommit() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MatchStats stats = new MatchStats(registry, new MatchProperties());
+        MatchStats stats = new MatchStats(registry);
 
         stats.recordFactCommitBatch(List.of("D1", "D2", "D3"), stats.startFactCommit(), "duplicate");
 
@@ -73,7 +71,7 @@ class MatchStatsTest {
     @Test
     void attributesBookingLagToDeliveryQueueProcessingAndBackoff() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MatchStats stats = new MatchStats(registry, new MatchProperties());
+        MatchStats stats = new MatchStats(registry);
         stats.recordFactCommit("D1", stats.startFactCommit(), "success");
         long sentAt = System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(5);
         stats.recordBookingSendStarted("D1", DealBookingTask.SIDE_BUY, sentAt);
@@ -92,7 +90,7 @@ class MatchStatsTest {
     @Test
     void failedAttemptProcessingIsAccumulatedBeforeRetrySuccess() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MatchStats stats = new MatchStats(registry, new MatchProperties());
+        MatchStats stats = new MatchStats(registry);
         stats.recordFactCommit("D1", stats.startFactCommit(), "success");
         long sentAt = System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(5);
         stats.recordBookingSendStarted("D1", DealBookingTask.SIDE_BUY, sentAt);

@@ -3,34 +3,27 @@ package com.stocksim.settlement.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
-import com.stocksim.account.service.AccountService;
 import com.stocksim.common.BizException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.TradeCalendar;
 import com.stocksim.common.cache.CacheKeys;
 import com.stocksim.common.cache.RedisCacheClient;
 import com.stocksim.common.lock.LocalLockProvider;
-import com.stocksim.match.book.BookOrder;
-import com.stocksim.match.book.InMemoryOrderBook;
 import com.stocksim.match.engine.MatchDispatcher;
-import com.stocksim.match.mapper.DealRecordMapper;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.TradeOrderMapper;
-import com.stocksim.order.service.OrderCancelCore;
-import com.stocksim.order.service.OrderService;
 import com.stocksim.order.service.impl.OrderCancelService;
 import com.stocksim.order.util.OrderStateMachine;
 import com.stocksim.position.entity.UserPosition;
 import com.stocksim.position.mapper.UserPositionMapper;
-import com.stocksim.position.service.PositionService;
 import com.stocksim.settlement.dto.SettlementResult;
 import com.stocksim.settlement.entity.SettlementBatch;
 import com.stocksim.settlement.mapper.SettlementBatchMapper;
 import com.stocksim.stock.entity.StockInfo;
 import com.stocksim.stock.entity.StockQuote;
+import com.stocksim.stock.event.QuoteChangedEvent;
 import com.stocksim.stock.mapper.StockInfoMapper;
 import com.stocksim.stock.mapper.StockQuoteMapper;
-import com.stocksim.stock.event.QuoteChangedEvent;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,13 +34,9 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.transaction.support.SimpleTransactionStatus;
-import org.springframework.transaction.support.TransactionCallback;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -58,9 +47,6 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -86,25 +72,16 @@ class SettlementServiceTest {
     @Mock
     private UserPositionMapper userPositionMapper;
     @Mock
-    private AccountService accountService;
-    @Mock
-    private PositionService positionService;
-    @Mock
-    private OrderService orderService;
+    private OrderCancelService orderCancelService;
     @Mock
     private MatchDispatcher dispatcher;
     @Mock
-    private TransactionTemplate transactionTemplate;
-    @Mock
     private RedisCacheClient cacheClient;
-    @Mock
-    private DealRecordMapper dealRecordMapper;
     @Mock
     private SettlementBatchMapper batchMapper;
     @Mock
     private ApplicationEventPublisher eventPublisher;
 
-    private InMemoryOrderBook book;
     private SettlementService service;
 
     @BeforeAll
@@ -116,25 +93,10 @@ class SettlementServiceTest {
 
     @BeforeEach
     void setUp() {
-        book = new InMemoryOrderBook();
-        OrderCancelCore core = new OrderCancelCore(tradeOrderMapper, dealRecordMapper,
-                accountService, positionService, orderService, transactionTemplate);
-        OrderCancelService cancelService = new OrderCancelService(tradeOrderMapper, core,
-                dispatcher, new LocalLockProvider());
         service = new SettlementService(tradeOrderMapper, stockQuoteMapper, stockInfoMapper,
-                userPositionMapper, cacheClient, new LocalLockProvider(), cancelService, batchMapper, dispatcher,
+                userPositionMapper, cacheClient, new LocalLockProvider(), orderCancelService, batchMapper, dispatcher,
                 eventPublisher);
-        lenient().when(transactionTemplate.execute(any())).thenAnswer(inv -> {
-            TransactionCallback<?> callback = inv.getArgument(0);
-            return callback.doInTransaction(new SimpleTransactionStatus());
-        });
-        lenient().doAnswer(inv -> {
-            book.remove(inv.getArgument(1));
-            return null;
-        }).when(dispatcher).removeFromBook(any(), any());
-        lenient().when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
-                .thenReturn(true);
-        lenient().when(dealRecordMapper.sumDealQtyByOrderNo(any())).thenReturn(0L);
+        lenient().when(orderCancelService.expireOne(any(), any())).thenReturn(true);
         lenient().when(batchMapper.selectOpenBatch()).thenReturn(null);
         lenient().when(batchMapper.selectByTradeDate(any())).thenReturn(null);
         lenient().when(batchMapper.insert(any(SettlementBatch.class))).thenReturn(1);
@@ -170,39 +132,13 @@ class SettlementServiceTest {
         return q;
     }
 
-    private TradeOrder buyOrder(int status, String frozenAmount) {
+    private TradeOrder order(long id, String orderNo, String stockCode, int status) {
         TradeOrder o = new TradeOrder();
-        o.setId(1L);
-        o.setOrderNo("B1");
-        o.setUserId(2L);
-        o.setStockCode(STOCK);
-        o.setDirection(1);
-        o.setEntrustPrice(new BigDecimal("10.00"));
-        o.setEntrustQty(100L);
-        o.setMatchedQty(0L);
-        o.setFrozenAmount(new BigDecimal(frozenAmount));
-        o.setFrozenQty(0L);
+        o.setId(id);
+        o.setOrderNo(orderNo);
+        o.setStockCode(stockCode);
         o.setStatus(status);
         o.setTradeDate(D);
-        o.setVersion(0);
-        return o;
-    }
-
-    private TradeOrder sellOrder(int status, long frozenQty) {
-        TradeOrder o = new TradeOrder();
-        o.setId(2L);
-        o.setOrderNo("S1");
-        o.setUserId(3L);
-        o.setStockCode(STOCK);
-        o.setDirection(2);
-        o.setEntrustPrice(new BigDecimal("10.00"));
-        o.setEntrustQty(100L);
-        o.setMatchedQty(0L);
-        o.setFrozenAmount(BigDecimal.ZERO);
-        o.setFrozenQty(frozenQty);
-        o.setStatus(status);
-        o.setTradeDate(D);
-        o.setVersion(0);
         return o;
     }
 
@@ -211,10 +147,6 @@ class SettlementServiceTest {
         s.setStockCode(STOCK);
         s.setPriceLimitRatio(new BigDecimal("0.10"));
         return s;
-    }
-
-    private void addBuyToBook() {
-        book.add(new BookOrder(1L, "B1", 2L, STOCK, 1, new BigDecimal("10.00"), 100L, LocalDateTime.now()));
     }
 
     private void stubQuoteCut() {
@@ -226,11 +158,9 @@ class SettlementServiceTest {
 
     @Test
     void fullRunExpiresBuyCutQuoteClearsTodayBuy() {
-        TradeOrder order = buyOrder(OrderStateMachine.PENDING, "1000.00");
-        addBuyToBook();
+        TradeOrder order = order(1L, "B1", STOCK, OrderStateMachine.PENDING);
         stubQuoteCut();
         when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
         when(userPositionMapper.update(any(), any())).thenReturn(2);
 
         SettlementResult result = service.run(D);
@@ -259,13 +189,7 @@ class SettlementServiceTest {
         barrierOrder.verify(batchMapper).finish(created.getValue().getId(), SettlementBatch.STEP_TODAY_BUY_CLEARED, "最小日切三步完成");
         barrierOrder.verify(dispatcher).resume();
 
-        verify(accountService).unfreeze(2L, new BigDecimal("1000.00"), "B1C4", "B1");
-        verifyNoInteractions(positionService);
-        assertThat(book.contains("B1")).isFalse();
-
-        ArgumentCaptor<TradeOrder> update = ArgumentCaptor.forClass(TradeOrder.class);
-        verify(orderService).casTransit(any(TradeOrder.class), eq(OrderStateMachine.EXPIRED), update.capture(), eq(3), isNull());
-        assertThat(update.getValue().getRejectReason()).isEqualTo("日切过期撤单");
+        verify(orderCancelService).expireOne("B1", STOCK);
 
         ArgumentCaptor<LambdaUpdateWrapper<StockQuote>> quoteUpdate =
                 ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
@@ -412,56 +336,41 @@ class SettlementServiceTest {
         assertThat(result.closeDate()).isNull();
         assertThat(result.nextDate()).isNull();
         assertThat(result.message()).contains("无行情数据");
-        verifyNoInteractions(tradeOrderMapper, accountService, positionService, stockInfoMapper,
-                userPositionMapper, cacheClient);
+        verifyNoInteractions(tradeOrderMapper, stockInfoMapper, userPositionMapper, cacheClient);
         verify(batchMapper, never()).insert(any(SettlementBatch.class));
         verify(stockQuoteMapper, never()).selectList(any());
         verify(stockQuoteMapper, never()).update(any(), any());
     }
 
     @Test
-    void expireSellUnfreezesPosition() {
-        TradeOrder order = sellOrder(OrderStateMachine.PENDING, 100L);
-        book.add(new BookOrder(2L, "S1", 3L, STOCK, 2, new BigDecimal("10.00"), 100L, LocalDateTime.now()));
+    void expireDelegatesEveryOpenOrderAndCountsSuccess() {
+        TradeOrder buy = order(1L, "B1", STOCK, OrderStateMachine.PENDING);
+        TradeOrder sell = order(2L, "S1", STOCK, OrderStateMachine.PARTIAL_FILLED);
         stubQuoteCut();
-        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
+        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(buy, sell));
+        when(orderCancelService.expireOne("B1", STOCK)).thenReturn(true);
+        when(orderCancelService.expireOne("S1", STOCK)).thenReturn(false);
 
         SettlementResult result = service.run(D);
 
         assertThat(result.expiredOrders()).isEqualTo(1);
-        verify(positionService).unfreeze(3L, STOCK, 100L, "S1C5", "S1");
-        verifyNoInteractions(accountService);
-        assertThat(book.contains("S1")).isFalse();
+        verify(orderCancelService).expireOne("B1", STOCK);
+        verify(orderCancelService).expireOne("S1", STOCK);
     }
 
     @Test
-    void expirePartialBuyUnfreezesExactRemainder() {
-        TradeOrder order = buyOrder(OrderStateMachine.PARTIAL_FILLED, "1002.50");
+    void expireContinuesAfterOneOrderFails() {
+        TradeOrder first = order(1L, "B1", STOCK, OrderStateMachine.PENDING);
+        TradeOrder second = order(2L, "B2", STOCK, OrderStateMachine.PENDING);
         stubQuoteCut();
-        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
+        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(first, second));
+        when(orderCancelService.expireOne("B1", STOCK)).thenReturn(false);
+        when(orderCancelService.expireOne("B2", STOCK)).thenReturn(true);
 
         SettlementResult result = service.run(D);
 
         assertThat(result.expiredOrders()).isEqualTo(1);
-        verify(accountService).unfreeze(2L, new BigDecimal("1002.50"), "B1C4", "B1");
-        verify(orderService).casTransit(any(TradeOrder.class), eq(OrderStateMachine.EXPIRED), any(TradeOrder.class), anyInt(), any());
-    }
-
-    @Test
-    void skipOrderFilledOnReread() {
-        TradeOrder scanned = buyOrder(OrderStateMachine.PENDING, "1000.00");
-        TradeOrder reread = buyOrder(OrderStateMachine.FILLED, "0.00");
-        stubQuoteCut();
-        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(scanned));
-        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(reread);
-
-        SettlementResult result = service.run(D);
-
-        assertThat(result.expiredOrders()).isZero();
-        verifyNoInteractions(accountService, positionService);
-        verify(orderService, never()).casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any());
+        verify(orderCancelService, times(2)).expireOne(any(), eq(STOCK));
     }
 
     @Test
@@ -506,59 +415,5 @@ class SettlementServiceTest {
         verify(userPositionMapper).update(any(), clear.capture());
         assertThat(clear.getValue().getSqlSegment()).contains("today_buy_date");
         assertThat(clear.getValue().getParamNameValuePairs().values()).contains(D);
-    }
-
-    @Test
-    void expireUnfreezeConflictRetries() {
-        TradeOrder order = buyOrder(OrderStateMachine.PENDING, "1000.00");
-        addBuyToBook();
-        stubQuoteCut();
-        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
-        doThrow(new BizException(ErrorCode.SYSTEM_BUSY, "busy")).doNothing()
-                .when(accountService).unfreeze(any(), any(), any(), any());
-
-        SettlementResult result = service.run(D);
-
-        assertThat(result.expiredOrders()).isEqualTo(1);
-        verify(accountService, times(2)).unfreeze(2L, new BigDecimal("1000.00"), "B1C4", "B1");
-        verify(orderService, times(1)).casTransit(any(TradeOrder.class), eq(OrderStateMachine.EXPIRED), any(TradeOrder.class), anyInt(), any());
-        assertThat(book.contains("B1")).isFalse();
-    }
-
-    @Test
-    void expireCasTransitConflictRetries() {
-        TradeOrder order = buyOrder(OrderStateMachine.PENDING, "1000.00");
-        stubQuoteCut();
-        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
-        when(orderService.casTransit(any(TradeOrder.class), anyInt(), any(TradeOrder.class), anyInt(), any()))
-                .thenReturn(false, true);
-
-        SettlementResult result = service.run(D);
-
-        assertThat(result.expiredOrders()).isEqualTo(1);
-        verify(orderService, times(2)).casTransit(any(TradeOrder.class), eq(OrderStateMachine.EXPIRED), any(TradeOrder.class), anyInt(), any());
-        verify(accountService, times(2)).unfreeze(2L, new BigDecimal("1000.00"), "B1C4", "B1");
-    }
-
-    @Test
-    void expireExhaustsRetriesThrows() {
-        TradeOrder order = buyOrder(OrderStateMachine.PENDING, "1000.00");
-        addBuyToBook();
-        when(tradeOrderMapper.selectList(any())).thenReturn(List.of(order));
-        when(tradeOrderMapper.selectByOrderNoForUpdate(any())).thenReturn(order);
-        doThrow(new BizException(ErrorCode.SYSTEM_BUSY, "busy"))
-                .when(accountService).unfreeze(any(), any(), any(), any());
-
-        Throwable thrown = catchThrowable(() -> service.run(D));
-
-        assertThat(thrown).isInstanceOf(BizException.class);
-        assertThat(((BizException) thrown).getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY);
-        verify(accountService, times(3)).unfreeze(2L, new BigDecimal("1000.00"), "B1C4", "B1");
-        assertThat(book.contains("B1")).isTrue();
-        verify(batchMapper).markInterrupted(anyLong(), contains("并发冲突"));
-        verify(batchMapper, never()).advanceStep(anyLong(), anyInt());
-        verify(batchMapper, never()).finish(anyLong(), anyInt(), any());
     }
 }

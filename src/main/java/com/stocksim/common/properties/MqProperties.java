@@ -6,11 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class MqProperties {
 
     private String topic = "STOCKSIM_DEAL_BOOKING";
-    private String buyTag = "BUY";
-    private String sellTag = "SELL";
     private String dealTag = "DEAL";
-    private String buyConsumerGroup = "stocksim-buy-consumer";
-    private String sellConsumerGroup = "stocksim-sell-consumer";
     private String dealConsumerGroup = "stocksim-deal-consumer";
     /** 统一 DEAL 消息分区键：stockCode（批次 B，同股票顺序）或 dealNo（逐成交） */
     private String dealHashKey = "stockCode";
@@ -28,44 +24,12 @@ public class MqProperties {
         this.topic = topic;
     }
 
-    public String getBuyTag() {
-        return buyTag;
-    }
-
-    public void setBuyTag(String buyTag) {
-        this.buyTag = buyTag;
-    }
-
-    public String getSellTag() {
-        return sellTag;
-    }
-
-    public void setSellTag(String sellTag) {
-        this.sellTag = sellTag;
-    }
-
     public String getDealTag() {
         return dealTag;
     }
 
     public void setDealTag(String dealTag) {
         this.dealTag = dealTag;
-    }
-
-    public String getBuyConsumerGroup() {
-        return buyConsumerGroup;
-    }
-
-    public void setBuyConsumerGroup(String buyConsumerGroup) {
-        this.buyConsumerGroup = buyConsumerGroup;
-    }
-
-    public String getSellConsumerGroup() {
-        return sellConsumerGroup;
-    }
-
-    public void setSellConsumerGroup(String sellConsumerGroup) {
-        this.sellConsumerGroup = sellConsumerGroup;
     }
 
     public String getDealConsumerGroup() {

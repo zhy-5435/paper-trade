@@ -4,7 +4,7 @@ import com.stocksim.common.Result;
 import com.stocksim.common.properties.MatchProperties;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "管理端-撮合测试钩子")
 @RestController
 @RequestMapping("/api/admin/match/test")
-@ConditionalOnExpression("'${stocksim.match.engine:striped}' == 'striped' and '${stocksim.match.test-mode:false}' == 'true'")
+@ConditionalOnProperty(prefix = "stocksim.match", name = "test-mode", havingValue = "true")
 public class MatchTestController {
 
     private final DealJournal journal;

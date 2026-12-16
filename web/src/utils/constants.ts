@@ -8,11 +8,9 @@ export const DEMO_ACCOUNTS = [
 
 export type DemoUsername = (typeof DEMO_ACCOUNTS)[number]['username']
 
-export const DEMO_PASSWORD: Record<DemoUsername, string> = {
-  user01: '123456',
-  user02: '123456',
-  admin: 'admin123',
-}
+export const DEMO_PASSWORD = Object.fromEntries(
+  DEMO_ACCOUNTS.map((account) => [account.username, account.password]),
+) as Record<DemoUsername, string>
 
 export function homePathForRole(role: number): string {
   return role === 2 ? '/admin/stocks' : '/trade'

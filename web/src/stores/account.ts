@@ -6,8 +6,7 @@ import { useAuthStore } from './auth'
 
 export const useAccountStore = defineStore('account', () => {
   const summary = ref<AccountSummary | null>(null)
-  const refreshing = ref(false)
-  const lastUpdated = ref<string>('')
+  let refreshing = false
   let lastRefreshAt = 0
 
   async function refresh(silent = true, maxAgeMs = 0): Promise<void> {
@@ -17,22 +16,22 @@ export const useAccountStore = defineStore('account', () => {
       return
     }
     if (maxAgeMs > 0 && summary.value && Date.now() - lastRefreshAt < maxAgeMs) return
-    if (refreshing.value) return
-    refreshing.value = true
+    if (refreshing) return
+    refreshing = true
     try {
       summary.value = await accountApi.getAccount({ silent })
       lastRefreshAt = Date.now()
-      lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    } catch {
+      // 错误已由 http 拦截器提示，保留上一次摘要
     } finally {
-      refreshing.value = false
+      refreshing = false
     }
   }
 
   function reset(): void {
     summary.value = null
-    lastUpdated.value = ''
     lastRefreshAt = 0
   }
 
-  return { summary, refreshing, lastUpdated, refresh, reset }
+  return { summary, refresh, reset }
 })

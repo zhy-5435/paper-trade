@@ -11,15 +11,13 @@ import org.apache.rocketmq.spring.annotation.ConsumeMode;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
 import org.apache.rocketmq.spring.core.RocketMQPushConsumerLifecycleListener;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 /**
- * N2 striped 统一成交消费者：tag=DEAL，dealNo 分片顺序消费，一笔成交在一个事务内记买卖双侧。
- * 逐侧幂等（流水存在/任务已记账跳过，待人工跳过），双侧完成直接 ACK；legacy BUY/SELL 消费者保持不变。
+ * 统一成交消费者：tag=DEAL，按 stockCode 顺序消费，一笔成交记买卖双侧。
+ * 逐侧幂等（流水存在/任务已记账跳过，待人工跳过），双侧完成直接 ACK。
  */
 @Component
-@ConditionalOnExpression("'${stocksim.match.engine:striped}' == 'striped' and '${stocksim.deal.notify:mq}' == 'mq'")
 @RocketMQMessageListener(
         topic = "${stocksim.mq.topic}",
         consumerGroup = "${stocksim.mq.deal-consumer-group:stocksim-deal-consumer}",

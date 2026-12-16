@@ -2,7 +2,7 @@ package com.stocksim.common.properties;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-/** 批次 B 记账微批开关：G3 验证后标准 application.yml 显式 enabled=true；max-size=1 等价关闭攒批但保留执行器。最终生效值以启动日志 perf-effective-config 为准。 */
+/** 记账微批标准开关：默认启用合并事务微批落库；enabled=false 回退逐成交 bookBoth()。最终生效值以启动日志 perf-effective-config 为准。 */
 @ConfigurationProperties(prefix = "stocksim.booking.batch")
 public class BookingBatchProperties {
 

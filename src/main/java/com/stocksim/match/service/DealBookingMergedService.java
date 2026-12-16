@@ -9,7 +9,6 @@ import com.stocksim.position.entity.PositionFlow;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
 
@@ -18,13 +17,12 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * N2 striped 合并记账：一条统一成交消息在一个外层事务内完成买卖双侧记账。
+ * 合并记账回退路径：一条统一成交消息在一个外层事务内完成买卖双侧记账。
  * 加锁顺序固定为订单(userId, orderNo) → 账户(userId) → 持仓(userId, stockCode)，全部按 userId 升序，
  * 避免交叉用户并发成交的锁逆序死锁；每侧用 NESTED 保存点隔离，确定性失败只回滚该侧并置待人工，
  * 非确定性异常整体回滚交 MQ 重试。任务已记账/待人工则跳过该侧，一次查询取回双侧任务。
  */
 @Service
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class DealBookingMergedService {
 
     private static final Logger log = LoggerFactory.getLogger(DealBookingMergedService.class);

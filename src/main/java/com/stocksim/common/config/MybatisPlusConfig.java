@@ -23,6 +23,11 @@ public class MybatisPlusConfig {
 
     @Bean
     public IdentifierGenerator identifierGenerator(SnowflakeProperties properties) {
-        return new DefaultIdentifierGenerator(properties.getWorkerId(), properties.getDatacenterId());
+        long workerId = properties.getWorkerId();
+        long datacenterId = properties.getDatacenterId();
+        if (workerId < 0 || workerId > 31 || datacenterId < 0 || datacenterId > 31) {
+            throw new IllegalStateException("stocksim.snowflake workerId/datacenterId 必须在 0..31 之间");
+        }
+        return new DefaultIdentifierGenerator(workerId, datacenterId);
     }
 }

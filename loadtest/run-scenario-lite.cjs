@@ -653,9 +653,6 @@ main().catch(async (error) => {
   } catch (snapshotError) {
     metrics = { error: snapshotError.message };
   }
-  try {
-    statusBefore ||= null;
-  } catch {}
   fs.writeFileSync(path.join(perfDir, `${label}-summary.json`), JSON.stringify({
     driver: 'lite',
     scenario,

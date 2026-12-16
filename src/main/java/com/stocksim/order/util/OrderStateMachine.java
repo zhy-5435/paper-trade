@@ -2,6 +2,7 @@ package com.stocksim.order.util;
 
 import com.stocksim.common.BizException;
 import com.stocksim.common.ErrorCode;
+import com.stocksim.order.entity.TradeOrder;
 
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,10 @@ public final class OrderStateMachine {
             PARTIAL_FILLED, Set.of(FILLED, PARTIAL_CANCELED, EXPIRED));
 
     private OrderStateMachine() {
+    }
+
+    public static boolean isOpen(TradeOrder order) {
+        return order.getStatus() == PENDING || order.getStatus() == PARTIAL_FILLED;
     }
 
     public static boolean canTransit(int from, int to) {

@@ -51,7 +51,6 @@ final class M5TestConfig {
 }
 
 @SpringBootTest(properties = {
-        "stocksim.match.engine=striped",
         "stocksim.match.test-mode=true",
         "stocksim.match.queue-capacity=64",
         "stocksim.match.journal.batch-size=16",
@@ -70,8 +69,7 @@ class StripedJournalIntegrationTest {
     @DynamicPropertySource
     static void mqProperties(DynamicPropertyRegistry registry) {
         registry.add("stocksim.mq.topic", () -> "STOCKSIM_M5_" + M5TestConfig.RUN);
-        registry.add("stocksim.mq.buy-consumer-group", () -> "stocksim-m5-buy-" + M5TestConfig.RUN);
-        registry.add("stocksim.mq.sell-consumer-group", () -> "stocksim-m5-sell-" + M5TestConfig.RUN);
+        registry.add("stocksim.mq.deal-consumer-group", () -> "stocksim-m5-deal-" + M5TestConfig.RUN);
     }
 
     private static final long INITIAL_BALANCE = 100_000L;

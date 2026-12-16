@@ -15,6 +15,8 @@ import java.lang.reflect.Method;
 @Component
 public class AuditAspect {
 
+    private static final String[] TARGET_ACCESSORS = {"stockCode", "code", "orderNo"};
+
     private final OperationAuditService auditService;
 
     public AuditAspect(OperationAuditService auditService) {
@@ -40,7 +42,7 @@ public class AuditAspect {
             if (arg == null) {
                 continue;
             }
-            for (String accessor : new String[]{"stockCode", "code", "orderNo"}) {
+            for (String accessor : TARGET_ACCESSORS) {
                 try {
                     Method method = arg.getClass().getMethod(accessor);
                     Object value = method.invoke(arg);

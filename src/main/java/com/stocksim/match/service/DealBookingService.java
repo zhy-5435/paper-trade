@@ -22,17 +22,14 @@ import com.stocksim.position.entity.PositionFlow;
 import com.stocksim.position.mapper.PositionFlowMapper;
 import com.stocksim.position.service.PositionService;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 单侧成交记账（R2规划§3.2/Q5）：订单 CAS + 账户/持仓 + 双侧流水 + 日汇总，同步/异步共用，口径只有一份。
- * bookBuy/bookSell 在调用方事务内执行（同步 T2 / 消费 T3b、T3s）；consumeBuy/consumeSell 为异步消费入口，
- * 幂等前置（本侧 B5/S6 流水存在 → 跳过）先于 requireOpenOrder，终态订单的已记账重放直接 ACK 不误入死信。
+ * 单侧成交记账：订单 CAS + 账户/持仓 + 双侧流水 + 日汇总，口径只有一份。
+ * bookBuy/bookSell 在调用方事务内执行，流水与状态日志可收集到 sink 由外层批量落库。
  */
 @Service
 public class DealBookingService {
@@ -45,14 +42,13 @@ public class DealBookingService {
     private final AccountService accountService;
     private final PositionService positionService;
     private final FeeCalculator feeCalculator;
-    private final DealBookingTaskService bookingTaskService;
     private final PerfProperties perfProperties;
 
     public DealBookingService(TradeOrderMapper tradeOrderMapper, DealOrderDailyMapper dealOrderDailyMapper,
                               FundFlowMapper fundFlowMapper, PositionFlowMapper positionFlowMapper,
                               OrderService orderService, AccountService accountService,
                               PositionService positionService, FeeCalculator feeCalculator,
-                              DealBookingTaskService bookingTaskService, PerfProperties perfProperties) {
+                              PerfProperties perfProperties) {
         this.tradeOrderMapper = tradeOrderMapper;
         this.dealOrderDailyMapper = dealOrderDailyMapper;
         this.fundFlowMapper = fundFlowMapper;
@@ -61,28 +57,7 @@ public class DealBookingService {
         this.accountService = accountService;
         this.positionService = positionService;
         this.feeCalculator = feeCalculator;
-        this.bookingTaskService = bookingTaskService;
         this.perfProperties = perfProperties;
-    }
-
-    /** 异步买方消费入口（T3b）：幂等前置 → requireOpenOrder → 单侧记账 */
-    @Transactional
-    public void consumeBuy(DealContext ctx) {
-        if (alreadyBooked(ctx.dealNo(), true)) {
-            return;
-        }
-        TradeOrder buy = requireOpenOrder(ctx.buyerOrderNo(), ctx.buyerUserId());
-        bookBuy(ctx, buy);
-    }
-
-    /** 异步卖方消费入口（T3s）：幂等前置 → requireOpenOrder → 单侧记账 */
-    @Transactional
-    public void consumeSell(DealContext ctx) {
-        if (alreadyBooked(ctx.dealNo(), false)) {
-            return;
-        }
-        TradeOrder sell = requireOpenOrder(ctx.sellerOrderNo(), ctx.sellerUserId());
-        bookSell(ctx, sell);
     }
 
     /** 幂等前置：本侧记账流水（买 B5 / 卖 S6）已存在即视为已记账（Q5） */
@@ -100,19 +75,6 @@ public class DealBookingService {
         String flowNo = buy ? BizNoGenerator.buyDealFund(dealNo) : BizNoGenerator.sellDealFund(dealNo);
         return fundFlowMapper.selectCount(
                 new LambdaQueryWrapper<FundFlow>().eq(FundFlow::getFlowNo, flowNo).last("FOR UPDATE")) > 0;
-    }
-
-    /**
-     * 买方单侧记账（调用方事务内）：扣款 B5 + 佣金 B7 + 增仓 B1 + 订单 CAS + 日汇总。
-     * 佣金按整单口径（FUN-01）：分笔按累计成交金额费率结算，全部成交的末笔补足最低佣金，
-     * 与下单冻结的整单预估佣金一致，避免分笔各收 5 元击穿冻结。
-     */
-    public void bookBuy(DealContext ctx, TradeOrder buy) {
-        List<FundFlow> fundFlows = new ArrayList<>(2);
-        List<PositionFlow> positionFlows = new ArrayList<>(1);
-        bookBuy(ctx, buy, fundFlows, positionFlows);
-        insertFlows(fundFlows, positionFlows);
-        bookingTaskService.markBooked(ctx.dealNo(), true);
     }
 
     /**
@@ -155,18 +117,6 @@ public class DealBookingService {
                 ctx.dealPrice(), BizNoGenerator.buyPosition(ctx.dealNo()), ctx.dealNo(), positionFlows);
         transitOrder(buy, qty, amount, commission, unfreeze, true, statusLogs);
         accumulateDaily(buy, qty, amount, commission, dailyDeltas);
-    }
-
-    /**
-     * 卖方单侧记账（调用方事务内）：减仓解冻 S2 + 入账 S6 + 佣金印花税 S7 + 订单 CAS + 日汇总。
-     * 费用同样按整单口径：末笔以 sellFee(累计金额) 结算最低佣金与印花税差额，零股封顶仍对整单生效。
-     */
-    public void bookSell(DealContext ctx, TradeOrder sell) {
-        List<FundFlow> fundFlows = new ArrayList<>(2);
-        List<PositionFlow> positionFlows = new ArrayList<>(1);
-        bookSell(ctx, sell, fundFlows, positionFlows);
-        insertFlows(fundFlows, positionFlows);
-        bookingTaskService.markBooked(ctx.dealNo(), false);
     }
 
     /** 卖方记账主体（不落流水、不置任务）：口径同 bookSell(ctx, sell) */

@@ -3,6 +3,7 @@ package com.stocksim.match.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stocksim.common.PageResult;
+import com.stocksim.common.Pages;
 import com.stocksim.match.dto.DealResponse;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.mapper.DealRecordMapper;
@@ -23,7 +24,7 @@ public class DealServiceImpl implements DealService {
     @Override
     public PageResult<DealResponse> listDeals(Long userId, long page, long size, String stockCode) {
         Page<DealRecord> result = dealRecordMapper.selectPage(
-                new Page<>(Math.max(page, 1), Math.max(1, Math.min(size, 100))),
+                Pages.normalize(page, size),
                 new LambdaQueryWrapper<DealRecord>()
                         .and(w -> w.eq(DealRecord::getBuyerUserId, userId)
                                 .or().eq(DealRecord::getSellerUserId, userId))

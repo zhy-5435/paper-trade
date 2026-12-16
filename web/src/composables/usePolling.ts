@@ -62,9 +62,5 @@ export function usePolling(task: () => unknown | Promise<unknown>, options: Poll
 
   return {
     refresh: () => void run(),
-    stop: () => {
-      stopped = true
-      if (timer) clearTimeout(timer)
-    },
   }
 }

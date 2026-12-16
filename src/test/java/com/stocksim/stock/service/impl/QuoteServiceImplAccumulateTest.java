@@ -58,6 +58,8 @@ class QuoteServiceImplAccumulateTest {
         service.accumulateDeal(CODE, 100, new BigDecimal("990.00"));
 
         verify(stockQuoteMapper).accumulateDeal(CODE, 100, new BigDecimal("990.00"));
+        verify(cacheClient).delete(com.stocksim.common.cache.CacheKeys.quote(CODE));
+        verify(eventPublisher).publishEvent(new com.stocksim.stock.event.QuoteChangedEvent(CODE));
         verifyNoMoreInteractions(stockQuoteMapper);
         verifyNoInteractions(stockInfoMapper);
     }

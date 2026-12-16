@@ -25,20 +25,20 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 
 @ExtendWith(MockitoExtension.class)
 class DealBookingServiceTest {
@@ -60,8 +60,6 @@ class DealBookingServiceTest {
     private AccountService accountService;
     @Mock
     private PositionService positionService;
-    @Mock
-    private DealBookingTaskService bookingTaskService;
 
     private DealBookingService service;
 
@@ -69,10 +67,18 @@ class DealBookingServiceTest {
     void setUp() {
         service = new DealBookingService(tradeOrderMapper, dealOrderDailyMapper, fundFlowMapper, positionFlowMapper,
                 orderService, accountService, positionService, new FeeCalculator(new TradeProperties()),
-                bookingTaskService, new PerfProperties());
+                new PerfProperties());
         lenient().when(fundFlowMapper.selectCount(any())).thenReturn(0L);
         lenient().when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new TradeOrder());
+    }
+
+    private void bookBuy(DealContext ctx, TradeOrder buy) {
+        service.bookBuy(ctx, buy, new ArrayList<>(), new ArrayList<>());
+    }
+
+    private void bookSell(DealContext ctx, TradeOrder sell) {
+        service.bookSell(ctx, sell, new ArrayList<>(), new ArrayList<>());
     }
 
     private TradeOrder buyOrder(long entrust, long matched, String frozen) {
@@ -132,37 +138,31 @@ class DealBookingServiceTest {
     }
 
     @Test
-    void consumeBuyAlreadyBookedAcksWithoutBooking() {
-        // Q5 幂等前置：B5 流水存在 → 直接 ACK，不触碰订单/账户/持仓（终态重放不误入死信）
+    void alreadyBookedAcksWithoutBooking() {
         when(fundFlowMapper.selectCount(any())).thenReturn(1L);
-        service.consumeBuy(ctx("9.90", 100));
+
+        assertThat(service.alreadyBooked("D1", true)).isTrue();
+        assertThat(service.alreadyBooked("D1", false)).isTrue();
         verifyNoInteractions(tradeOrderMapper, accountService, positionService, orderService, dealOrderDailyMapper);
     }
 
     @Test
-    void consumeSellAlreadyBookedAcksWithoutBooking() {
-        when(fundFlowMapper.selectCount(any())).thenReturn(1L);
-        service.consumeSell(ctx("9.90", 100));
-        verifyNoInteractions(tradeOrderMapper, accountService, positionService, orderService, dealOrderDailyMapper);
-    }
-
-    @Test
-    void consumeBuyTerminalOrderNotBookedThrowsInvariantFailure() {
+    void requireOpenOrderTerminalOrderThrowsInvariantFailure() {
         TradeOrder filled = buyOrder(100, 100, "0.00");
         filled.setStatus(OrderStateMachine.FILLED);
         when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("B1", 1L)).thenReturn(filled);
-        assertThatThrownBy(() -> service.consumeBuy(ctx("9.90", 100)))
+
+        assertThatThrownBy(() -> service.requireOpenOrder("B1", 1L))
                 .isInstanceOfSatisfying(BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
         verifyNoInteractions(accountService, positionService);
     }
 
     @Test
-    void consumeBuyFullFillNumeric() {
+    void bookBuyFullFillNumeric() {
         // §6.3 买方：成交 @9.90×100=990，扣款 990 + 佣金 5，解冻全部 1015，持仓 100
         TradeOrder buy = buyOrder(100, 0, "1015.00");
-        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("B1", 1L)).thenReturn(buy);
-        service.consumeBuy(ctx("9.90", 100));
+        bookBuy(ctx("9.90", 100), buy);
 
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("990.00")), eq(new BigDecimal("1015.00")),
                 eq("D1B5"), eq("D1"), anyList());
@@ -172,15 +172,13 @@ class DealBookingServiceTest {
                 eq("D1B1"), eq("D1"), anyList());
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("990.00"), new BigDecimal("5.00"),
                 new BigDecimal("1015.00"), true);
-        verify(bookingTaskService).markBooked("D1", true);
     }
 
     @Test
-    void consumeSellFullFillNumeric() {
+    void bookSellFullFillNumeric() {
         // §6.3 卖方：入 990 −（佣金 5 + 印花税 0.50）= 984.50，减仓解冻 100
         TradeOrder sell = sellOrder(100, 0, 100);
-        when(tradeOrderMapper.selectByOrderNoAndUserIdForUpdate("S1", 2L)).thenReturn(sell);
-        service.consumeSell(ctx("9.90", 100));
+        bookSell(ctx("9.90", 100), sell);
 
         verify(positionService).reduceOnSell(eq(2L), eq(STOCK), eq(100L), eq(new BigDecimal("9.90")),
                 eq("D1S2"), eq("D1"), anyList());
@@ -188,14 +186,13 @@ class DealBookingServiceTest {
         verify(accountService).fee(eq(2L), eq(new BigDecimal("5.50")), eq("D1S7"), eq("D1"), anyList());
         verify(orderService).bookTransit(sell, 100L, new BigDecimal("990.00"), new BigDecimal("5.50"),
                 BigDecimal.ZERO, false);
-        verify(bookingTaskService).markBooked("D1", false);
     }
 
     @Test
     void bookBuyPartialUnfreezesProportionally() {
         // §6.2 买 200@10.00 冻结 2005，部分成交 100@9.80 → 解冻 2005×100/200=1002.50
         TradeOrder buy = buyOrder(200, 0, "2005.00");
-        service.bookBuy(ctx("9.80", 100), buy);
+        bookBuy(ctx("9.80", 100), buy);
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
                 eq("D1B5"), eq("D1"), anyList());
         verify(orderService).bookTransit(buy, 100L, new BigDecimal("980.00"), new BigDecimal("0.25"),
@@ -209,9 +206,9 @@ class DealBookingServiceTest {
         // FUN-01 复现算例：买 200@10 冻结 2005，分两笔各 100 股成交
         // 首笔按累计 1000 费率收 0.25（解冻含佣金预留份额，余额不击穿冻结），末笔补足 4.75，整单佣金恰 5.00
         TradeOrder first = buyOrder(200, 0, "2005.00");
-        service.bookBuy(ctx("D1", "10.00", 100), first);
+        bookBuy(ctx("D1", "10.00", 100), first);
         TradeOrder second = buyOrderAfterFirstFill("1002.50", "1000.00", "0.25");
-        service.bookBuy(ctx("D2", "10.00", 100), second);
+        bookBuy(ctx("D2", "10.00", 100), second);
 
         verify(accountService).fee(eq(1L), eq(new BigDecimal("0.25")), eq("D1B7"), eq("D1"), anyList());
         verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"), anyList());
@@ -223,12 +220,12 @@ class DealBookingServiceTest {
     void bookSellSplitFillChargesWholeOrderFeeOnce() {
         // 卖 200@9.90 分两笔：首笔 0.25 佣金 + 0.50 印花，末笔整单费用 5.99 补齐差额
         TradeOrder first = sellOrder(200, 0, 200);
-        service.bookSell(ctx("S1", "9.90", 100), first);
+        bookSell(ctx("S1", "9.90", 100), first);
         TradeOrder second = sellOrder(200, 100, 100);
         second.setMatchedAmount(new BigDecimal("990.00"));
         second.setFeeAmount(new BigDecimal("0.75"));
         second.setStatus(OrderStateMachine.PARTIAL_FILLED);
-        service.bookSell(ctx("S2", "9.90", 100), second);
+        bookSell(ctx("S2", "9.90", 100), second);
 
         verify(accountService).fee(eq(2L), eq(new BigDecimal("0.75")), eq("S1S7"), eq("S1"), anyList());
         verify(accountService).fee(eq(2L), eq(new BigDecimal("5.24")), eq("S2S7"), eq("S2"), anyList());
@@ -238,7 +235,7 @@ class DealBookingServiceTest {
     void bookBuyLastFillUnfreezesExactRemainder() {
         // §6.3 剩余 100 股全部成交 → 解冻剩余精确值 1002.50，冻结零残留；佣金补足至整单 5.00
         TradeOrder buy = buyOrderAfterFirstFill("1002.50", "980.00", "0.25");
-        service.bookBuy(ctx("D2", "9.80", 100), buy);
+        bookBuy(ctx("D2", "9.80", 100), buy);
         verify(accountService).deduct(eq(1L), eq(new BigDecimal("980.00")), eq(new BigDecimal("1002.50")),
                 eq("D2B5"), eq("D2"), anyList());
         verify(accountService).fee(eq(1L), eq(new BigDecimal("4.75")), eq("D2B7"), eq("D2"), anyList());
@@ -250,7 +247,7 @@ class DealBookingServiceTest {
     void bookSellOddLotFeeCappedAtAmount() {
         // §6.2 卖 1 股 @5.00：佣金 5 + 印花税 0.00 按成交金额封顶 5.00，入账 0.00
         TradeOrder sell = sellOrder(1, 0, 1);
-        service.bookSell(ctx("5.00", 1), sell);
+        bookSell(ctx("5.00", 1), sell);
         verify(accountService).credit(eq(2L), eq(new BigDecimal("5.00")), eq("D1S6"), eq("D1"), anyList());
         verify(accountService).fee(eq(2L), eq(new BigDecimal("5.00")), eq("D1S7"), eq("D1"), anyList());
     }
@@ -260,16 +257,16 @@ class DealBookingServiceTest {
         TradeOrder buy = buyOrder(100, 0, "1015.00");
         when(orderService.bookTransit(any(TradeOrder.class), anyLong(), any(), any(), any(), anyBoolean()))
                 .thenThrow(new BookingInvariantException("订单超撮"));
-        assertThatThrownBy(() -> service.bookBuy(ctx("9.90", 100), buy))
+        assertThatThrownBy(() -> bookBuy(ctx("9.90", 100), buy))
                 .isInstanceOfSatisfying(BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
-        verify(bookingTaskService, never()).markBooked(anyString(), anyBoolean());
+        verify(dealOrderDailyMapper, never()).accumulate(any());
     }
 
     @Test
     void bookBuyInsufficientRemainThrowsInvariantFailure() {
         TradeOrder buy = buyOrder(100, 0, "1015.00");
-        assertThatThrownBy(() -> service.bookBuy(ctx("9.90", 200), buy))
+        assertThatThrownBy(() -> bookBuy(ctx("9.90", 200), buy))
                 .isInstanceOfSatisfying(BookingInvariantException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SYSTEM_BUSY));
         verifyNoInteractions(accountService, positionService);
@@ -279,7 +276,7 @@ class DealBookingServiceTest {
     void bookBuyAccumulatesDailyAtomically() {
         // FUN-03：日汇总走 INSERT ... ON DUPLICATE KEY UPDATE 增量累加，无读-改-写
         TradeOrder buy = buyOrder(100, 0, "1015.00");
-        service.bookBuy(ctx("9.90", 100), buy);
+        bookBuy(ctx("9.90", 100), buy);
         ArgumentCaptor<DealOrderDaily> daily = ArgumentCaptor.forClass(DealOrderDaily.class);
         verify(dealOrderDailyMapper).accumulate(daily.capture());
         assertThat(daily.getValue().getId()).isNotNull();

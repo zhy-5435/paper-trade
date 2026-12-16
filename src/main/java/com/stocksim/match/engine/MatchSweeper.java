@@ -17,7 +17,6 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,7 +24,7 @@ import java.util.TreeSet;
 
 /**
  * 撮合兜底扫描（Q10）：日期集合 = stock_quote 当前 trade_date ∪ settlement_batch 未完成日期，
- * 按 idx_trade_date_status + 主键游标扫描未完结单，每股补触发一次（legacy 内部回读并重算 remain，幂等）。
+ * 按 idx_trade_date_status + 主键游标扫描未完结单，补触发盘口缺失订单并驱动整股 tick。
  * 覆盖派发丢失、队列满背压、重建后首轮撮合三类窗口。
  */
 @Component
@@ -107,7 +106,7 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
             } else {
                 cursors.put(date, candidates.get(candidates.size() - 1).getId());
             }
-            triggered += dispatchByStock(candidates);
+            triggered += dispatchMissing(candidates);
         }
         dateIndex = (dateIndex + Math.max(examined, 1)) % dates.size();
         stats.sweeperTriggered(triggered);
@@ -116,29 +115,7 @@ public class MatchSweeper implements ApplicationListener<ApplicationReadyEvent> 
         }
     }
 
-    private int dispatchByStock(List<TradeOrder> candidates) {
-        if (dispatcher.usesRegistry()) {
-            return dispatchRegistryAware(candidates);
-        }
-        Map<String, TradeOrder> firstByStock = new LinkedHashMap<>();
-        for (TradeOrder order : candidates) {
-            firstByStock.putIfAbsent(order.getStockCode(), order);
-        }
-        int triggered = 0;
-        for (TradeOrder pick : firstByStock.values()) {
-            try {
-                // legacy 内部在股票锁下回读 order + 重算 remain，簿内重复触发幂等
-                dispatcher.dispatchSweep(pick.getStockCode(), pick.getOrderNo());
-            } catch (Exception e) {
-                log.warn("Sweeper 补触发失败, stockCode={}, orderNo={}", pick.getStockCode(), pick.getOrderNo(), e);
-                continue;
-            }
-            triggered++;
-        }
-        return triggered;
-    }
-
-    private int dispatchRegistryAware(List<TradeOrder> candidates) {
+    private int dispatchMissing(List<TradeOrder> candidates) {
         Set<String> stockCodes = new TreeSet<>();
         List<TradeOrder> missing = new ArrayList<>();
         for (TradeOrder order : candidates) {

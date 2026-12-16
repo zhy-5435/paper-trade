@@ -32,10 +32,6 @@ public class StockStatusReader {
         statuses = Map.copyOf(next);
     }
 
-    public Map<String, Integer> snapshot() {
-        return statuses;
-    }
-
     public synchronized Map<String, Integer> refresh() {
         Map<String, Integer> latest = new LinkedHashMap<>();
         for (StockInfo stock : stockInfoMapper.selectAllStatuses()) {

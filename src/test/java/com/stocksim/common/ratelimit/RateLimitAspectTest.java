@@ -134,6 +134,21 @@ class RateLimitAspectTest {
     }
 
     @Test
+    void 未初始化重建后仍失败_冷却期内走本地兜底() throws Throwable {
+        when(rateLimit.type()).thenReturn(RateLimitType.ORDER);
+        when(rateLimiterClient.setRate(anyString(), anyLong())).thenReturn(true);
+        when(rateLimiterClient.tryAcquire("rl:ORDER:2", 1))
+                .thenReturn(RateLimiterClient.AcquireResult.NOT_INITIALIZED);
+        when(pjp.proceed()).thenReturn("ok");
+
+        assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
+        assertThat(aspect.around(pjp, rateLimit)).isEqualTo("ok");
+
+        verify(rateLimiterClient, times(2)).tryAcquire("rl:ORDER:2", 1);
+        verify(alertNotifier, times(1)).send(anyString(), anyString());
+    }
+
+    @Test
     void Redis不可用且本地兜底超频_仍1004() throws Throwable {
         properties.setOrderPerSecond(0);
         when(rateLimit.type()).thenReturn(RateLimitType.ORDER);

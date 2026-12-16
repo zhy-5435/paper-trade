@@ -3,7 +3,6 @@ package com.stocksim.match.engine;
 import com.stocksim.common.Result;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -14,7 +13,6 @@ import java.util.Map;
 @Tag(name = "管理端-撮合器")
 @RestController
 @RequestMapping("/api/admin/match")
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class MatchAdminController {
 
     private final StripedDispatcher dispatcher;

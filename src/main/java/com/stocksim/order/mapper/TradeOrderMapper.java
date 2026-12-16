@@ -21,7 +21,7 @@ public interface TradeOrderMapper extends BaseMapper<TradeOrder> {
 
     /** 成交事实落库前锁定开放订单；任一订单已终态则返回 0，成交事务整体回滚 */
     @Update("UPDATE trade_order SET update_time = NOW(3) "
-            + "WHERE order_no = #{orderNo} AND status IN (1, 2)")
+            + "WHERE order_no = #{orderNo} AND deleted = 0 AND status IN (1, 2)")
     int touchOpenOrder(@Param("orderNo") String orderNo);
 
     /**

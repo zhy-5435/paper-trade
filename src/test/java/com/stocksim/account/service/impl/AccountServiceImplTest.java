@@ -95,6 +95,31 @@ class AccountServiceImplTest {
     }
 
     @Test
+    void 开户并发唯一键冲突_当前读返回已提交账户() {
+        when(userAccountMapper.selectOne(any())).thenReturn(null);
+        when(bizNoGenerator.accountNo()).thenReturn("A1");
+        UserAccount committed = account("0.00", "0.00");
+        committed.setId(200L);
+        when(userAccountMapper.insert(any(UserAccount.class))).thenThrow(new DuplicateKeyException("uk_user_id"));
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(committed);
+
+        UserAccount result = accountService.openAccount(2L);
+
+        assertThat(result.getId()).isEqualTo(200L);
+        verify(userAccountMapper).selectByUserIdForUpdate(2L);
+    }
+
+    @Test
+    void 开户唯一键冲突且当前读为空_原样重抛() {
+        when(userAccountMapper.selectOne(any())).thenReturn(null);
+        when(bizNoGenerator.accountNo()).thenReturn("A1");
+        when(userAccountMapper.insert(any(UserAccount.class))).thenThrow(new DuplicateKeyException("uk_user_id"));
+        when(userAccountMapper.selectByUserIdForUpdate(2L)).thenReturn(null);
+
+        assertThatThrownBy(() -> accountService.openAccount(2L)).isInstanceOf(DuplicateKeyException.class);
+    }
+
+    @Test
     void 入金成功_流水前后余额勾稽() {
         txRunsCallback();
         when(userAccountMapper.selectOne(any())).thenReturn(account("0.00", "0.00"));
@@ -118,6 +143,7 @@ class AccountServiceImplTest {
         verify(fundFlowMapper).insert(flowCaptor.capture());
         assertThat(flowCaptor.getValue().getBalanceAfter()).isEqualByComparingTo("100.00");
         assertThat(flowCaptor.getValue().getBizType()).isEqualTo(4);
+        assertThat(flowCaptor.getValue().getCreateTime()).isNotNull();
     }
 
     @Test

@@ -3,14 +3,12 @@ package com.stocksim.mq;
 import com.stocksim.common.BizException;
 import com.stocksim.common.ErrorCode;
 import com.stocksim.common.Result;
-import com.stocksim.common.properties.MatchProperties;
 import com.stocksim.match.engine.DealContext;
 import com.stocksim.match.entity.DealBookingTask;
 import com.stocksim.match.entity.DealRecord;
 import com.stocksim.match.service.DealBookingTaskService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -28,20 +26,16 @@ import java.util.List;
 @Tag(name = "管理端-成交记账异常")
 @RestController
 @RequestMapping("/api/admin/deal-booking")
-@ConditionalOnProperty(prefix = "stocksim.deal", name = "notify", havingValue = "mq", matchIfMissing = true)
 public class AdminDealBookingController {
 
     private static final int MAX_QUERY_LIMIT = 500;
 
     private final DealBookingTaskService taskService;
     private final DealMessageProducer producer;
-    private final MatchProperties matchProperties;
 
-    public AdminDealBookingController(DealBookingTaskService taskService, DealMessageProducer producer,
-                                      MatchProperties matchProperties) {
+    public AdminDealBookingController(DealBookingTaskService taskService, DealMessageProducer producer) {
         this.taskService = taskService;
         this.producer = producer;
-        this.matchProperties = matchProperties;
     }
 
     @Operation(summary = "查询记账任务（默认待人工 status=3；1待记账 2已记账 3待人工）")
@@ -62,12 +56,7 @@ public class AdminDealBookingController {
         }
         boolean buy = side == DealBookingTask.SIDE_BUY;
         DealRecord record = taskService.resetForRetry(dealNo, buy);
-        DealContext ctx = DealContext.from(record);
-        if ("striped".equals(matchProperties.getEngine())) {
-            producer.syncSendDeal(ctx);
-        } else {
-            producer.resendOrderly(ctx, buy);
-        }
+        producer.syncSendDeal(DealContext.from(record));
         return Result.ok("已重新入队, dealNo=" + dealNo);
     }
 }

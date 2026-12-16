@@ -86,7 +86,7 @@ public class StockLocalCache {
         return System.currentTimeMillis() + properties.getLocalCache().getTtlMs();
     }
 
-    private static StockResponse toResponse(StockInfo stock) {
+    public static StockResponse toResponse(StockInfo stock) {
         return new StockResponse(stock.getStockCode(), stock.getStockName(), stock.getMarket(),
                 stock.getBoardType(), stock.getIssuePrice(), stock.getPriceLimitRatio(),
                 stock.getLotSize(), stock.getStatus(), stock.getListDate());

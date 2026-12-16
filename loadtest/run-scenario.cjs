@@ -17,7 +17,7 @@ if (!/^S[1-4]$/.test(scenario || '') || !Number.isInteger(threads) || threads < 
   || !Number.isInteger(duration) || duration < 1 || !Number.isFinite(arrivalRate) || arrivalRate < 0
   || !Number.isInteger(rampTime) || rampTime < 0 || !Number.isInteger(warmupSeconds) || warmupSeconds < 0
   || !Number.isInteger(startupWarmupSeconds) || startupWarmupSeconds < 0) {
-  throw new Error('usage: node loadtest/run-scenario.cjs S1|S3|S4 threads duration [apache-jmeter-directory]; S2 uses independent two-user driver pairs');
+  throw new Error('usage: node loadtest/run-scenario.cjs S1|S2|S3|S4 threads duration [apache-jmeter-directory]; S2 uses independent two-user driver pairs');
 }
 const label = process.env.RUN_LABEL || scenario;
 if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('RUN_LABEL contains unsupported characters');

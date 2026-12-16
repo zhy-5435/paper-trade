@@ -92,7 +92,9 @@ public class AuthServiceImpl implements AuthService {
         update.setId(user.getId());
         update.setLastLoginTime(LocalDateTime.now(TradeCalendar.ZONE));
         update.setVersion(user.getVersion());
-        sysUserMapper.updateById(update);
+        if (sysUserMapper.updateById(update) == 0) {
+            log.warn("更新最后登录时间冲突或失败, userId={}", user.getId());
+        }
         String token = jwtService.generate(user.getId(), user.getUsername(), user.getRole());
         operationAuditService.recordLogin(user.getId(), user.getUsername(), new Object[]{request});
         return new LoginResponse(token, user.getId(), user.getUsername(), user.getRole(), user.getNickname());

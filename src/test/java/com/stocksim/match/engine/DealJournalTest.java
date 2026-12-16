@@ -19,6 +19,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -69,6 +70,8 @@ class DealJournalTest {
     @Mock
     private AlertNotifier alertNotifier;
     @Mock
+    private ApplicationEventPublisher eventPublisher;
+    @Mock
     private ObjectProvider<MatchTestHooks> testHooksProvider;
 
     private MatchProperties properties;
@@ -99,7 +102,7 @@ class DealJournalTest {
         lenient().when(stockQuoteMapper.accumulateDeal(anyString(), anyLong(), any())).thenReturn(1);
         lenient().when(dealRecordMapper.selectExistingDealNos(anyList())).thenReturn(List.of());
         journal = new DealJournal(properties, perfProperties, dealRecordMapper, bookingTaskMapper, tradeOrderMapper,
-                stockQuoteMapper, transactionTemplate, stats, notifier, alertNotifier, testHooksProvider);
+                stockQuoteMapper, transactionTemplate, stats, notifier, alertNotifier, eventPublisher, testHooksProvider);
         journal.setAckSink(command -> {
             acks.add(command);
             events.add("ack");
@@ -133,6 +136,8 @@ class DealJournalTest {
                 .containsExactly(DealBookingTask.SIDE_BUY, DealBookingTask.SIDE_SELL,
                         DealBookingTask.SIDE_BUY, DealBookingTask.SIDE_SELL);
         verify(stockQuoteMapper).accumulateDeal(STOCK, 150L, new BigDecimal("1500.00"));
+        verify(eventPublisher).publishEvent(org.mockito.ArgumentMatchers.<Object>argThat(
+                e -> e instanceof com.stocksim.stock.event.QuoteChangedEvent q && STOCK.equals(q.stockCode())));
         InOrder order = inOrder(tradeOrderMapper, dealRecordMapper, bookingTaskMapper, stockQuoteMapper);
         order.verify(tradeOrderMapper).touchOpenOrder("B1");
         order.verify(tradeOrderMapper).touchOpenOrder("B2");
@@ -319,7 +324,7 @@ class DealJournalTest {
     void queueIsBoundedAndRejectsBeforeStart() {
         properties.getJournal().setQueueCapacity(1);
         DealJournal bounded = new DealJournal(properties, perfProperties, dealRecordMapper, bookingTaskMapper, tradeOrderMapper,
-                stockQuoteMapper, transactionTemplate, stats, notifier, alertNotifier, testHooksProvider);
+                stockQuoteMapper, transactionTemplate, stats, notifier, alertNotifier, eventPublisher, testHooksProvider);
         assertThat(bounded.offer(draft("D1", 1, 0, "B1", "S1", 100))).isFalse();
     }
 
@@ -362,7 +367,7 @@ class DealJournalTest {
 
     private DealDraft draft(String dealNo, long seq, int stripe, String buyOrder, String sellOrder, long qty) {
         return new DealDraft(new DealContext(dealNo, seq, STOCK, new BigDecimal("10.00"), qty,
-                buyOrder, sellOrder, 1L, 2L), stripe, System.nanoTime(), "trace-" + dealNo);
+                buyOrder, sellOrder, 1L, 2L), stripe, "trace-" + dealNo);
     }
 
     @SuppressWarnings("unchecked")

@@ -59,7 +59,7 @@ const output = {
   pairs: results,
   pass: results.every((result) => result.pass),
 };
-const name = `${jmLabel}-vs-${liteLabel}${jmS2Label ? '-and-s2' : ''}-equivalence.json`;
+const name = `${jmLabel}-vs-${liteLabel}${jmS2Label ? `-and-s2-${jmS2Label}-vs-${liteS2Label}` : ''}-equivalence.json`;
 fs.writeFileSync(path.join(perfDir, name), JSON.stringify(output, null, 2) + '\n');
 console.log(JSON.stringify(output, null, 2));
 if (!output.pass) {

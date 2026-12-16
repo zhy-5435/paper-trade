@@ -1,6 +1,5 @@
 package com.stocksim.match.service;
 
-import com.stocksim.account.entity.FundFlow;
 import com.stocksim.account.mapper.FundFlowMapper;
 import com.stocksim.common.BookingInvariantException;
 import com.stocksim.match.engine.DealContext;
@@ -12,7 +11,6 @@ import com.stocksim.mq.DealBookingFailureHandler;
 import com.stocksim.order.entity.OrderStatusLog;
 import com.stocksim.order.entity.TradeOrder;
 import com.stocksim.order.mapper.OrderStatusLogMapper;
-import com.stocksim.position.entity.PositionFlow;
 import com.stocksim.position.mapper.PositionFlowMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

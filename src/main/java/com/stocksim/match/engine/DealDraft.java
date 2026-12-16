@@ -1,4 +1,4 @@
 package com.stocksim.match.engine;
 
-public record DealDraft(DealContext context, int sourceStripe, long createdAtNanos, String traceId) {
+public record DealDraft(DealContext context, int sourceStripe, String traceId) {
 }

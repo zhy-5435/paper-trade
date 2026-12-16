@@ -6,13 +6,11 @@ import com.stocksim.mq.MqTestHooks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.function.BooleanSupplier;
 
 @Component
-@ConditionalOnProperty(prefix = "stocksim.match", name = "engine", havingValue = "striped", matchIfMissing = true)
 public class JournalDealNotifier {
 
     private static final Logger log = LoggerFactory.getLogger(JournalDealNotifier.class);
@@ -56,7 +54,7 @@ public class JournalDealNotifier {
         sendDeal(ctx);
     }
 
-    /** N2：striped 一笔成交只发一条统一消息，双侧在同一消费事务内记账 */
+    /** 一笔成交只发一条统一消息，双侧在同一消费事务内记账 */
     private void sendDeal(DealContext ctx) {
         try {
             producer.asyncSendDeal(ctx);

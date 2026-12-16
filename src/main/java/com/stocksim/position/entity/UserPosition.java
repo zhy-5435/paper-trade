@@ -23,10 +23,6 @@ public class UserPosition {
     private LocalDate todayBuyDate;
     private BigDecimal costAmount;
     private BigDecimal avgCostPrice;
-    private BigDecimal latestPrice;
-    private BigDecimal marketValue;
-    private BigDecimal floatingPnl;
-    private BigDecimal pnlRatio;
     @Version
     private Integer version;
     private LocalDateTime createTime;
@@ -104,38 +100,6 @@ public class UserPosition {
 
     public void setAvgCostPrice(BigDecimal avgCostPrice) {
         this.avgCostPrice = avgCostPrice;
-    }
-
-    public BigDecimal getLatestPrice() {
-        return latestPrice;
-    }
-
-    public void setLatestPrice(BigDecimal latestPrice) {
-        this.latestPrice = latestPrice;
-    }
-
-    public BigDecimal getMarketValue() {
-        return marketValue;
-    }
-
-    public void setMarketValue(BigDecimal marketValue) {
-        this.marketValue = marketValue;
-    }
-
-    public BigDecimal getFloatingPnl() {
-        return floatingPnl;
-    }
-
-    public void setFloatingPnl(BigDecimal floatingPnl) {
-        this.floatingPnl = floatingPnl;
-    }
-
-    public BigDecimal getPnlRatio() {
-        return pnlRatio;
-    }
-
-    public void setPnlRatio(BigDecimal pnlRatio) {
-        this.pnlRatio = pnlRatio;
     }
 
     public Integer getVersion() {
