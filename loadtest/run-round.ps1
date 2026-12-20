@@ -54,7 +54,9 @@ try {
     Invoke-Mysql 'SHOW GLOBAL STATUS' (Join-Path $perf "$Label-status-before.tsv")
     Invoke-Mysql 'SELECT DIGEST_TEXT,COUNT_STAR,SUM_TIMER_WAIT,SUM_LOCK_TIME FROM performance_schema.events_statements_summary_by_digest ORDER BY SUM_TIMER_WAIT DESC' (Join-Path $perf "$Label-digest-before.tsv")
     $driverContainer = if ($Driver -eq 'k6' -and -not (Test-Path 'target/tools/k6-v1.4.0-windows-amd64/k6.exe')) { "k6-$Label" } else { '' }
-    $sampler = Start-Process pwsh -ArgumentList '-NoProfile','-File',(Join-Path $PSScriptRoot 'sample-resources.ps1'),'-AppPid',$app.Id,'-Label',$Label,'-MaxSeconds',($Duration + 300),'-DriverContainer',$driverContainer -WindowStyle Hidden -PassThru
+    $samplerArgs = @('-NoProfile','-File',(Join-Path $PSScriptRoot 'sample-resources.ps1'),'-AppPid',$app.Id,'-Label',$Label,'-MaxSeconds',($Duration + 300))
+    if ($driverContainer) { $samplerArgs += @('-DriverContainer',$driverContainer) }
+    $sampler = Start-Process pwsh -ArgumentList $samplerArgs -WindowStyle Hidden -PassThru
     $env:RUN_LABEL = $Label; $env:MQ_TOPIC = $topic; $env:MQ_CONSUMER_GROUP = $group
     $env:MEASURE_CAPACITY = '1'; $env:ARRIVAL_RATE = "$ArrivalRate"; $env:S2_TARGET_DEAL_RATE = "$TargetDealRate"
     $env:PURPOSE = $Purpose
@@ -62,6 +64,7 @@ try {
     $started = Get-Date
     $ErrorActionPreference = 'Continue'
     if ($Driver -eq 'k6') {
+        if (-not $env:WARMUP_SECONDS) { $env:WARMUP_SECONDS = '20' }
         $k6exe = 'target/tools/k6-v1.4.0-windows-amd64/k6.exe'
         if (Test-Path $k6exe) {
             & $k6exe run loadtest/k6-open.js *>&1 | Tee-Object -FilePath (Join-Path $perf "$Label-run.log")
@@ -70,7 +73,7 @@ try {
             $env:SUMMARY_PATH = "/work/target/perf/$Label-summary.json"
             $env:BASE_URL = 'http://host.docker.internal:8080'
             docker run --rm --name "k6-$Label" -v "${root}:/work" -w /work/loadtest `
-                -e RUN_LABEL -e ARRIVAL_RATE -e DURATION -e SUMMARY_PATH -e BASE_URL `
+                -e RUN_LABEL -e ARRIVAL_RATE -e DURATION -e SUMMARY_PATH -e BASE_URL -e PRE_ALLOCATED_VUS -e MAX_VUS -e WARMUP_SECONDS `
                 grafana/k6:1.4.0 run k6-open.js *>&1 | Tee-Object -FilePath (Join-Path $perf "$Label-run.log")
         }
         $scenarioExit = $LASTEXITCODE
@@ -94,7 +97,8 @@ try {
     Start-Sleep -Seconds 2
     Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 }
-$rows = @(Import-Csv -LiteralPath (Join-Path $perf "$Label-resources.csv") -ErrorAction SilentlyContinue)
+$csvPath = Join-Path $perf "$Label-resources.csv"
+$rows = if (Test-Path $csvPath) { @(Import-Csv -LiteralPath $csvPath) } else { @() }
 if ($rows) {
     $summary = [ordered]@{ label = $Label; samples = $rows.Count }
     foreach ($name in 'totalCpuPct','appCpuPct','mysqldCpuPct','driverCpuPct','appWsMB','hikariActive','hikariPending') {

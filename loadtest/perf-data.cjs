@@ -5,7 +5,15 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const perfDir = path.join(root, 'target', 'perf');
 const userIdBase = 900000001n;
-const userCount = 200;
+const datasetMeta = path.join(perfDir, 'dataset.meta');
+// 用户数：P0/lite S3 默认 200；P2 开环每个 VU 需独立账户，用 USER_COUNT=3000 建库，
+// setup 写入 dataset.meta，后续 reset/status/cleanup 自动沿用同一范围。
+const userCount = (() => {
+  const raw = process.env.USER_COUNT || (fs.existsSync(datasetMeta) ? fs.readFileSync(datasetMeta, 'utf8').trim() : '200');
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 4500) throw new Error(`非法 USER_COUNT: ${raw}（1..4500）`);
+  return n;
+})();
 const userIdMax = userIdBase + BigInt(userCount - 1);
 const stocks = [
   { code: '600000', id: 1n, price: '10.00', ratio: '0.1000' },
@@ -182,6 +190,7 @@ function setup() {
   }
   sql(`UPDATE user_account SET balance=1000000000.00,total_asset=1000000000.00 WHERE user_id BETWEEN ${userIdBase} AND ${userIdMax};`);
   seedFlows();
+  fs.writeFileSync(datasetMeta, String(userCount));
   console.log(`setup users=${userCount} stocks=${stocks.length}`);
 }
 
@@ -197,14 +206,19 @@ async function login(username, password) {
 }
 
 async function tokens() {
-  const rows = ['USERNAME,TOKEN,USER_ID'];
-  for (let i = 0; i < userCount; i++) {
-    const userId = userIdBase + BigInt(i);
-    const username = `rp_u${String(i + 1).padStart(3, '0')}`;
-    const token = await login(username, '123456');
-    rows.push(`${username},${token},${userId}`);
+  const rows = new Array(userCount);
+  let next = 0;
+  async function worker() {
+    for (;;) {
+      const i = next++;
+      if (i >= userCount) return;
+      const userId = userIdBase + BigInt(i);
+      const username = `rp_u${String(i + 1).padStart(3, '0')}`;
+      rows[i] = `${username},${await login(username, '123456')},${userId}`;
+    }
   }
-  fs.writeFileSync(path.join(perfDir, 'users.csv'), rows.join('\n') + '\n');
+  await Promise.all(Array.from({ length: Math.min(16, userCount) }, worker));
+  fs.writeFileSync(path.join(perfDir, 'users.csv'), ['USERNAME,TOKEN,USER_ID', ...rows].join('\n') + '\n');
   fs.writeFileSync(path.join(perfDir, 'admin.token'), await login('admin', 'admin123'));
   console.log(`tokens users=${userCount}`);
 }
@@ -403,6 +417,9 @@ function cleanup() {
        DELETE FROM stock_quote WHERE stock_code IN ('600901','600902','600903');
        DELETE FROM stock_info WHERE stock_code IN ('600901','600902','600903') AND stock_name LIKE 'RP压测%';`);
   restoreOriginals();
+  fs.rmSync(path.join(perfDir, 'users.csv'), { force: true });
+  fs.rmSync(path.join(perfDir, 'admin.token'), { force: true });
+  fs.rmSync(datasetMeta, { force: true });
   console.log('cleanup complete');
 }
 
