@@ -1,0 +1,89 @@
+import http from 'k6/http';
+import { Counter } from 'k6/metrics';
+import { SharedArray } from 'k6/data';
+
+// 真正开环：constant-arrival-rate 按时间表注入，不用上一笔 RT 限制下一笔。
+// 业务请求复用 S3 用户/股票/价格规则；MOCK=1 时只测驱动裸能力。
+const mock = __ENV.MOCK === '1';
+const label = __ENV.RUN_LABEL || 'K6';
+const base = __ENV.BASE_URL || 'http://127.0.0.1:8080';
+const rate = Number(__ENV.ARRIVAL_RATE || 800);
+const duration = __ENV.DURATION || '60s';
+const users = mock ? [] : new SharedArray('users', () => open('../target/perf/users.csv')
+    .trim().split(/\r?\n/).slice(1).map((line) => {
+        const [username, token, userId] = line.split(',');
+        return { username, token, userId: Number(userId) };
+    }));
+const stocks = [
+    ['600000', '11.00', '9.00'], ['000001', '13.20', '10.80'],
+    ['300059', '18.00', '12.00'], ['688981', '72.00', '48.00'],
+    ['000007', '5.25', '4.75'], ['600901', '11.00', '9.00'],
+    ['600902', '22.00', '18.00'], ['600903', '33.00', '27.00'],
+];
+const succeeded = new Counter('orders_success');
+const failed = new Counter('orders_failed');
+
+export const options = {
+    summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(50)', 'p(95)', 'p(99)', 'count'],
+    scenarios: {
+        open: {
+            executor: 'constant-arrival-rate',
+            rate,
+            timeUnit: '1s',
+            duration,
+            preAllocatedVUs: Number(__ENV.PRE_ALLOCATED_VUS || 500),
+            maxVUs: Number(__ENV.MAX_VUS || 3000),
+        },
+    },
+};
+
+export default function () {
+    if (mock) {
+        const response = http.get(`${base}/mock`, { tags: { name: 'mock' } });
+        if (response.status === 200) succeeded.add(1); else failed.add(1);
+        return;
+    }
+    const userIndex = (__VU - 1) % users.length;
+    const user = users[userIndex];
+    const stock = stocks[Math.floor(userIndex / 2) % stocks.length];
+    const buy = userIndex % 2 === 0;
+    const requestId = `RP-K6-${label}-${__VU}-${__ITER}`;
+    const response = http.post(`${base}/api/orders`, JSON.stringify({
+        requestId, stockCode: stock[0], direction: buy ? 1 : 2,
+        price: buy ? stock[1] : stock[2], quantity: 100,
+    }), {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
+        tags: { name: 'create_order' },
+    });
+    let code = -1;
+    try { code = response.json('code'); } catch (_) { /* 记录为失败 */ }
+    if (response.status === 200 && code === 0) succeeded.add(1); else failed.add(1);
+}
+
+export function handleSummary(data) {
+    const durationSeconds = data.state.testRunDurationMs / 1000;
+    const success = data.metrics.orders_success?.values.count || 0;
+    const errors = data.metrics.orders_failed?.values.count || 0;
+    const dropped = data.metrics.dropped_iterations?.values.count || 0;
+    const latency = data.metrics.http_req_duration?.values || {};
+    const summary = {
+        scenario: mock ? 'MOCK' : 'S3', label, driver: 'k6-open',
+        durationSeconds, targetRate: rate,
+        requestTps: data.metrics.http_reqs?.values.rate || 0,
+        dealTps: null,
+        droppedIterations: dropped,
+        groups: {
+            '创建订单': {
+                count: success + errors, success, errors,
+                p50Ms: latency['p(50)'] ?? null, p95Ms: latency['p(95)'] ?? null,
+                p99Ms: latency['p(99)'] ?? null, maxMs: latency.max ?? null,
+            },
+        },
+        acceptance: {
+            pacingTarget: rate,
+            measuredRate: data.metrics.http_reqs?.values.rate || 0,
+            targetMet: (data.metrics.http_reqs?.values.rate || 0) >= rate * 0.95 && dropped === 0,
+        },
+    };
+    return { [__ENV.SUMMARY_PATH || `target/perf/${label}-summary.json`]: JSON.stringify(summary, null, 2) };
+}
