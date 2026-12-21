@@ -38,6 +38,8 @@ try {
 }
 $summary = Get-Content (Join-Path $perf "$Label-summary.json") -Raw | ConvertFrom-Json
 $summary | ConvertTo-Json -Depth 8
+$report = & node loadtest/report.cjs $Label 2>$null | Out-String
+if ($report) { Write-Host $report.TrimEnd() }
 $errors = [int]$summary.groups.'创建订单'.errors
 if (-not $summary.acceptance.targetMet -or $summary.droppedIterations -gt 0 -or $errors -gt 0) {
     throw 'P1 未通过：检查实际速率、错误和 dropped iterations'

@@ -29,6 +29,8 @@ try {
         node loadtest/perf-data.cjs reset | Out-Null
         node loadtest/accept-benchmark.cjs "$Prefix-$($item[0])" $item[1] $item[2] $Concurrency $Seconds
         if ($LASTEXITCODE -ne 0) { throw "受理基准失败：$Prefix-$($item[0])" }
+        $report = & node loadtest/report.cjs "$Prefix-$($item[0])" 2>$null | Out-String
+        if ($report) { Write-Host $report.TrimEnd() }
     }
     node loadtest/perf-data.cjs status | Set-Content -LiteralPath (Join-Path $perf "$Prefix-status.txt") -Encoding utf8
     node loadtest/perf-data.cjs reconcile | Set-Content -LiteralPath (Join-Path $perf "$Prefix-reconcile.txt") -Encoding utf8

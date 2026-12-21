@@ -111,5 +111,7 @@ if ($rows) {
    arrivalRate = $ArrivalRate; targetDealRate = $TargetDealRate; topic = $topic; consumerGroup = $group
    started = $started.ToString('o'); scenarioExitCode = $scenarioExit } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $perf "$Label-round.json") -Encoding utf8
+$report = & node loadtest/report.cjs $Label 2>$null | Out-String
+if ($report) { Write-Host $report.TrimEnd() }
 if ($scenarioExit -ne 0) { throw "本轮硬线未通过：$Label，exit=$scenarioExit" }
 "round $Label done"
