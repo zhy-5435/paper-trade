@@ -2,8 +2,8 @@
 
 模拟 A 股交易规则的证券交易后端演示系统：全链路虚拟资金 + 模拟行情，不对接真实交易与支付。项目按「单库基础业务 → 中间件接入 → 高性能撮合 → 分片高可用」演进，重点展示金融级数据一致性、内存撮合、异步记账与单机性能优化能力。
 
-> **当前进度（2026-12-16）**：第一轮（单库基础业务）、第二轮（Redis / RocketMQ 中间件）与三轮性能专项（round-perf、round-perf2、round-perf3）均已完成并归档；round-perf3 G5 判定受理端 group commit 为负优化并回退，同时确认本机压测驱动为主要瓶颈，**停止服务端性能优化**。第三轮（分库分表与主从）、第四轮（完整清算与指标验证）尚未开始。
-> 撮合仅保留 **striped** 单写者实现；记账统一走 RocketMQ 统一 DEAL 消息，记账微批为默认标准开关（`stocksim.booking.batch.enabled=true`）。历史 legacy/sync 链路与受理端 H2 group commit 代码/开关已全量删除；受理 1000 TPS 目标未达成，冻结基线为单实例 **≥380 TPS**。详见 [06-开发路线图](docs/design/06-开发路线图.md) 与 [08-G5受理组批验收与优化终止决策](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md)。
+> **当前进度（2026-12-21）**：第一轮（单库基础业务）、第二轮（Redis / RocketMQ 中间件）与性能专项（round-perf、round-perf2、round-perf3）均已完成并归档。服务端优化已在 round-perf3 G5 终止（受理端 group commit 判负优化并回退）；之后只做测量体系重构与容量定标：压测统一为 **原生 k6 真开环**（旧 lite / JMeter / accept-bench 已删除），R4 在干净环境定标单机可持续上限 **1100 单/s（约 550 成交/s，p99 223.7ms）**，受限于整机 CPU（99.6% 饱和），并据此重建基准（`perf-test/baseline.json`）。第三轮（分库分表与主从）、第四轮（完整清算与指标验证）尚未开始。
+> 撮合仅保留 **striped** 单写者实现；记账统一走 RocketMQ 统一 DEAL 消息，记账微批为默认标准开关（`stocksim.booking.batch.enabled=true`）。历史 legacy/sync 链路与受理端 H2 group commit 代码/开关已全量删除。容量与基准详见 [perf-test/02-性能基准](perf-test/02-性能基准.md)、[06-开发路线图](docs/design/06-开发路线图.md) 与 [10-R4安静环境容量定标与基准重建](docs/rounds/round-perf3/10-R4安静环境容量定标与基准重建.md)。
 
 ## 当前进度
 
@@ -12,10 +12,11 @@
 | 第一轮 round1 | 单库基础业务：用户/资金/持仓/订单/内存撮合/最小日切 | 已完成，A1–A18 通过（2026-11-13） |
 | 第二轮 round2 | Redis 缓存/布隆/锁/限流、RocketMQ 异步记账、用户撤单、操作审计 | 已完成，B1–B16 通过（2026-11-17）；16 项审查问题已全部整改 |
 | 性能专项 round-perf | striped 单写者撮合、DealJournal 组提交、fail-stop 恢复、kill -9 矩阵 | M0–M5 通过；M6 压测冻结线未达成，当时默认未切换（后续 2026-12-09 已切 striped） |
-| 性能专项二轮 round-perf2 | 记账去 CAS、双侧合并事务、条带本地锁、权威行情缓存、受理前置查删除、MySQL 容器对比 | N1–N4 通过；冻结 380 TPS / 122.87 成交/s / 98.30 成交/s 三条线；2026-12-09 默认引擎切 striped |
-| 性能专项三轮 round-perf3 | 批量开放订单锁、账户成交合并、缓存与查询减量、记账微批（16/2ms）与补偿 | G1/G2/G3 通过并收口；G3 统一诊断 A1+A2+B 全开 S3 窗口成交 **197.58 成交/s（+22.4%）**、booking P99 581 ms、热点下单 P99 不升反降，480 单测 + 25 门控 IT + 三组压测对账全 0；400 线程过载，瓶颈为 COMMIT/fsync 延迟与混部（JMeter 同机）CPU；A1/A2/B 已在标准配置启用；**2026-12-14 H 批收口**：H0 轻量驱动等价性硬门槛未通过（下单 p99 偏差超 ±20%），回退方案 C 以 JMeter 混部口径完成 G4（S3 200/400、S2 定速、受理基准）；D0 业务峰值未确认，受理端 group commit（H2）与行锁未触发 H3，**不发布绝对上限**；**G5 验收否决 H2 并回退开关**（lite S3 成交 -32.7%、受理 SINGLE -57.9%、JMeter 下单 p99 ×2.53），定位真正瓶颈在本机压测驱动，停止服务端优化。详见 [07-G4定标与驱动等价性结论](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md)、[08-G5受理组批验收与优化终止决策](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md) |
+| 性能专项二轮 round-perf2 | 记账去 CAS、双侧合并事务、条带本地锁、权威行情缓存、受理前置查删除、MySQL 容器对比 | N1–N4 通过；当时冻结 380 TPS / 122.87 成交/s / 98.30 成交/s（旧 JMeter 闭环口径，已归档）；2026-12-09 默认引擎切 striped |
+| 性能专项三轮 round-perf3 | 批量开放订单锁、账户成交合并、缓存与查询减量、记账微批（16/2ms）与补偿 | G1/G2/G3 通过并收口；G3 统一诊断 A1+A2+B 全开 S3 窗口成交 **197.58 成交/s（+22.4%）**、booking p99 581 ms，480 单测 + 25 门控 IT + 三组压测对账全 0；400 线程过载，瓶颈为 COMMIT/fsync 延迟与混部 CPU；A1/A2/B 已在标准配置启用；G4 驱动等价性未过（下单 p99 偏差超 ±20%），回退 JMeter 混部口径；**G5 验收否决 H2 受理端 group commit 并回退开关**（lite S3 成交 −32.7%、受理 SINGLE −57.9%、JMeter 下单 p99 ×2.53），定位真正瓶颈在本机压测驱动，停止服务端优化。详见 [07-G4定标与驱动等价性结论](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md)、[08-G5受理组批验收与优化终止决策](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md) |
+| 测量体系统一与 R4 定标 | 原生 k6 真开环统一全部场景（删除 lite/JMeter/accept-bench）、六段链路结果卡/台账/compare/baseline、稳态窗口停止线；R4 干净环境定标 loadtest 连接池 96/24、Tomcat 500/48/accept 1000 | 2026-12-21 完成：等价性验证通过（热点 −5.1%、混合 −6.1%）；R4R 全量 6 场景全通过；容量阶梯 800→1000→1100 通过、1200 掉单 → **单机可持续上限 1100 单/s（548.5 成交/s、p99 223.7ms、稳态 CPU 99.6%）**；基准重建为 R4（`perf-test/baseline.json`）。详见 [09-压测体系重构](docs/rounds/round-perf3/09-压测体系重构与基准重建.md)、[10-R4 容量定标](docs/rounds/round-perf3/10-R4安静环境容量定标与基准重建.md) |
 | 第三轮 round3 | ShardingSphere 分库分表、读写分离、一主一从 | 未开始 |
-| 第四轮 round4 | 日终批量清算、三方对账、JMeter 指标验证 | 未开始 |
+| 第四轮 round4 | 日终批量清算、三方对账、k6 指标验证 | 未开始 |
 
 ## 已实现能力
 
@@ -50,23 +51,29 @@ MySQL 8 权威存储 + JVM 内存撮合 + Redis 缓存/锁/限流 + RocketMQ 异
 - 进程内权威行情缓存为单实例语义；多实例需引入跨进程失效（第三轮登记项）。
 - 撮合按股票单活、清算按选主单活；striped 条带队列与盘口线程私有，不跨进程共享。
 
-## 性能基线（2026-11-30 冻结）
+## 性能与容量（2026-12-21，R4 定标）
 
-测试形态：应用、JMeter、MySQL 同机（Windows 原生 MySQL 8.0.41），`local,loadtest` profile，striped 引擎，200 压测用户 / 8 只股票。
+测试形态：单实例混部（应用 + MySQL 8.0.41 + k6 同机，Ryzen 7 7735H 8C16T / 16GB），`local,loadtest` profile，striped 引擎，3000 压测账户 / 8 只股票；统一 **原生 k6 真开环**（constant-arrival-rate），预热结束后计量 20~60 s，稳态整机 CPU 取预热结束后的窗口。每轮自动执行排空、五项对账、撤单残留与 dropped 硬线。
 
-| 场景 | 口径 | 实测 | 冻结线 |
-|------|------|------|--------|
-| S1 受理 | 64 线程 / 60 秒 / 1100 到达率 | **399.63 TPS**，服务端 accept p99 37.62 ms | ≥380 TPS |
-| S3 容量 | 200 并发 / 60 秒 / 1100 到达率 | **`C_loaded` 122.87 成交/s**（15,520 任务 / 63.156 s） | 122.87 成交/s |
-| S2 持续成交 | 20 驱动对 / 60 秒 / 98.30 目标 | **101.89 成交/s**，booking p99 **2,553 ms** | 98.30 成交/s，p99 < 5 s |
+**当前基准（R4R 全量批，`perf-test/baseline.json`）**
 
-对比里程碑：M6 基线 272.56 TPS / 84.83 成交/s / booking p99 18,111 ms；round-perf2 N1–N4 将受理提升 46.6%、容量提升 45%、S2 延迟压到 2.55 s。
+| 场景 | 形态 | 吞吐 | 客户端 p99 | 用途 |
+|---|---|---|---:|---|
+| ACCEPT-SINGLE | 1000 req/s 定速，只买不撮合 | 1000.0 单/s | 18.1 ms | 受理基准 |
+| ACCEPT-B1 | 1400 req/s 定速 | 1400.0 单/s | 20.3 ms | 受理高压基准 |
+| ACCEPT-B10 | 100 req/s × 10 单/请求 | 1000.0 单/s | 27.7 ms | 批量下单接口基准 |
+| HOT | 108.32 对/s 单股 600000 对敲 | 108.1 成交/s | 7.2 ms | 热点撮合基准 |
+| MIXED@600 | 600 单/s 8 股混合买卖 | 600.0 单/s / 299.7 成交/s | 402.5 ms | 全链路回归基准 |
+| CANCEL@600 | 600 单/s（约 20% 撤单） | 600.1 单/s / 272.5 成交/s | 308.8 ms | 撤单回归基准 |
+| MIXED@1100 | 1100 单/s 容量上限点 | 1100.0 单/s / 548.5 成交/s | 223.7 ms | 上限参考（不作日常回归门） |
 
-**MySQL 容器化对比（同版本、同参数、同数据，仅存储/网络路径不同）**：容器（WSL2 + ext4 命名卷，宿主 3307）S1 283.44 TPS、`C_loaded` 70.51 成交/s、S2 booking p99 33,102 ms，单次提交 fsync 3.65 ms（Windows 1.34 ms）。同机混部形态下 **Windows 原生 MySQL 全胜，默认环境保持不变**；容器作为已验证的可选环境保留，不作为默认线依据。
+**容量结论**：混合场景容量阶梯 800 → 1000 → 1100 单/s 通过，1200 越线（计量窗口 dropped 16、booking p99 17.9 s、Hikari 等待峰值 277）；1100 单/s 稳态整机 CPU **99.6%**（应用 31.0% + MySQL 39.0% + k6 ~4% + 背景 ~25%），稳态 Hikari 活跃 47/96 无等待。瓶颈为**整机 CPU**；受理路径单独可过 1400 单/s，撮合 p99 0.2 ms 远非瓶颈，异步记账（booking p99 12.6 s）余量最小。定标配置写入 `application-loadtest.yml`：Hikari **96 / min-idle 24**、Tomcat **threads 500 / min-spare 48 / accept-count 1000**（全局 `application.yml` 仍为 40 未动）。
 
-**未达标与后续输入**：受理 1000 TPS 未达成，128 线程探针仅 +4.4% 而服务端 p99 升至 134 ms，单机混部为主要瓶颈；striped 后续已于 2026-12-09 切为默认，并在 round-perf3 继续完成 A1/A2/B 与 G4/G5 验证；第三轮以单实例 380 TPS / 122.87 成交/s 为扩容起点，通过分片/消费者扩容提升容量。
+**优化历程（简）**：服务端代码优化（round-perf → round-perf3 G3）把同一 S3 200 并发混合场景的成交能力从 legacy 90.53 提升到 197.58 成交/s（约 2.2×），热点 S2 约 4×、S4 过载混合约 9×，记账滞后由 18.1 s 降至 0.6 s 量级；G5 之后未再改服务端代码。R4 的 1100 单/s 是在统一 k6 开环后测得的真实容量定标——此前 380 TPS / 122.87 成交/s / 98.30 成交/s 等冻结线为 JMeter 闭环驱动口径（驱动先饱和），已随旧驱动归档、不再作对比依据。微批放大实验（记账批 64/5 ms + journal 128 + MQ 消费线程 32/64）在 1000 单/s 作废，**不采用**，批参数保持默认。
 
-**round-perf3 后续结论（2026-12-14）**：A1/A2/B（批量开放订单锁、账户成交合并、缓存与查询减量、记账微批）已在标准配置启用；受理端 group commit（H2）验收为负优化并回退，相关代码与开关已删除。G5 定位本机压测驱动为主要瓶颈，**停止服务端性能优化**，后续如需重开须先确认 D0 业务峰值并提供外置/真正开环测量。
+**MySQL 容器化对比（round-perf2 N4，历史结论）**：容器（WSL2 + ext4 命名卷）在同机混部形态下吞吐与提交延迟均差于 Windows 原生（单次提交 fsync 3.65 ms vs 1.34 ms），默认环境保持 Windows 原生 MySQL；容器作为已验证的可选环境保留。
+
+**已知边界**：服务端性能优化自 round-perf3 G5 起停止；若要再抬上限（当前整机 CPU 已饱和），需分机部署 / 外置压测端或降低单均 CPU（受理冻结与记账结算的账户行锁竞争是 DB 时间大头）。`local` 锁与进程内行情缓存仅单实例有效；运行时对账按 user_id 游标分批，单轮非全量快照。
 
 ## 快速开始
 
@@ -123,25 +130,26 @@ MySQL 8 权威存储 + JVM 内存撮合 + Redis 缓存/锁/限流 + RocketMQ 异
 ## 质量与验收
 
 - **单元测试**：`mvn test` → **406 tests / 60 个测试类，0 failures / 0 errors / 21 skipped**。跳过项为依赖本地 MySQL/RocketMQ 的门控集成用例，按需开启：`-Dstocksim.mq.it=true`、`-Dstocksim.n2.it=true`、`-Dstocksim.n3.it=true`、`-Dstocksim.m3.it=true`（门控 IT 共用本地 `stock_sim` 库，建议逐项单独运行，避免补偿任务跨测试干扰）。
-- **集成验收**：第一轮 A1–A18、第二轮 B1–B16、round-perf M0–M5、round-perf2 N1–N4、round-perf3 G1–G5 全部归档；压测样本按场景硬线复验：S2 全终态且双侧任务收敛、S3 排空后 pending/failed_tasks=0、所有样本五项对账全零、超撮零行、CHECK 违反 0、撤单零残留冻结。
+- **集成验收**：第一轮 A1–A18、第二轮 B1–B16、round-perf M0–M5、round-perf2 N1–N4、round-perf3 G1–G5、R3/R4（统一 k6 体系）全部归档；压测样本按场景硬线复验：排空后 pending/failed=0、受理成功数=落库订单数、五项对账全零、超撮零行、CHECK 违反 0、撤单零残留冻结、计量窗口 dropped=0。
 - **关键场景**：统一 DEAL 双侧记账与重放幂等、消费者重启补齐、在途记账窗口撤单互斥、记账微批与回退路径、行情缓存命中/停 Redis 降级/刷新失效、布隆拒绝不存在代码、下单与行情限流、操作审计、并发日切选主、重启盘口重建与 deal_seq 不回退、T+1 次日卖出闭环、零股卖出费用封顶、striped kill -9 故障矩阵、统一消息双侧同事务与补偿必达。
-- **验收归档**：[第一轮](docs/rounds/round1/02-集成验收记录.md) · [第二轮](docs/rounds/round2/02-集成验收记录.md) · [round-perf](docs/rounds/round-perf/02-集成验收记录.md) · [round-perf2 N4](docs/rounds/round-perf2/05-N4集成验收记录.md) · [round-perf3 G3](docs/rounds/round-perf3/05-G3统一诊断记录与后续决策.md) · [round-perf3 G4](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md) · [round-perf3 G5](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md)。
-- **已知边界**：受理 1000 TPS 未达成，round-perf3 G5 已停止服务端性能优化；`local` 锁与进程内行情缓存仅单实例有效；运行时对账按 user_id 游标分批，单轮非全量快照。
+- **验收归档**：[第一轮](docs/rounds/round1/02-集成验收记录.md) · [第二轮](docs/rounds/round2/02-集成验收记录.md) · [round-perf](docs/rounds/round-perf/02-集成验收记录.md) · [round-perf2 N4](docs/rounds/round-perf2/05-N4集成验收记录.md) · [round-perf3 G3](docs/rounds/round-perf3/05-G3统一诊断记录与后续决策.md) · [round-perf3 G4](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md) · [round-perf3 G5](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md) · [09 压测体系重构](docs/rounds/round-perf3/09-压测体系重构与基准重建.md) · [10 R4 容量定标](docs/rounds/round-perf3/10-R4安静环境容量定标与基准重建.md)。
+- **已知边界**：单机容量上限 ≈1100 单/s（整机 CPU 饱和）；服务端性能优化自 round-perf3 G5 起停止，再抬上限需分机部署 / 外置压测端或降低单均 CPU；`local` 锁与进程内行情缓存仅单实例有效；运行时对账按 user_id 游标分批，单轮非全量快照。
 
 ## 性能压测
 
-统一使用原生 k6（`target/tools/k6-v1.4.0-windows-amd64/k6.exe`）+ Node.js 18+ + `mysql` 客户端。旧 lite/JMeter/accept-bench 驱动已于 2026-12-21 等价性验证通过后删除（见 [round-perf3/09](docs/rounds/round-perf3/09-压测体系重构与基准重建.md)）。脚本位于 `loadtest/`，计划/基准/参数/结果说明见 `perf-test/`。
+统一使用原生 k6（`target/tools/k6-v1.4.0-windows-amd64/k6.exe`）+ Node.js 18+ + `mysql` 客户端。旧 lite/JMeter/accept-bench 驱动已于 2026-12-21 等价性验证通过后删除（见 [round-perf3/09](docs/rounds/round-perf3/09-压测体系重构与基准重建.md)）。脚本位于 `loadtest/`，计划/基准/参数/结果说明见 [perf-test/](perf-test/README.md)。
 
 ```powershell
 # 一条命令跑完一批（自动造数 3000 账户、逐轮独立应用实例与 topic、收尾对账、批次汇总+基准对比）
 pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite regression -Prefix R4   # 回归：受理×3 + 热点 + 混合
 pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite full -Prefix R4F        # 发布前全量：回归 + 撤单
-pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite capacity -Prefix R4C    # 容量阶梯（800→4800，触停止线自动停）
+pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite capacity -Prefix R4C    # 容量阶梯（默认 800,1000,1100,1200,1600，触停止线自动停）
 pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite smoke -Prefix SMK       # 冒烟（脚本/硬线验证）
 pwsh -NoProfile -File loadtest/run-mock.ps1 -Rate 2000 -Duration 30 -Label MOCK  # 驱动裸能力自检
 
 # 单场景与结果工具
 pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite single -ScenarioKey mixed -Rate 600 -Prefix X
+pwsh -NoProfile -Command "& './loadtest/run-batch.ps1' -Suite capacity -CapacitySteps 800,1000,1100 -SpringArgs '--spring.datasource.hikari.maximum-pool-size=64' -PoolLimit 64 -Prefix T"  # 临时覆盖参数调优（数组参数须在 -Command 内传）
 node loadtest/report.cjs <标签>            # 六段链路结果卡
 node loadtest/report.cjs compare <标签>    # 与 perf-test/baseline.json 对比
 node loadtest/report.cjs baseline <标签…>  # 重建基准（同键多标签聚合）
@@ -152,7 +160,8 @@ node loadtest/perf-data.cjs cleanup        # 清理压测数据（批次默认�
 - `finalize.cjs`：排空等待 → 服务端链路计时 → 五项对账 → 硬线判定。
 - `report.cjs`：六段结果卡（压测端→受理→撮合→记账→撤单→资源+正确性）、固定台账、compare/baseline；兼容已归档的旧 schema 1 摘要。
 - `perf-data.cjs`：`setup | reset | tokens | probe | probe-start | probe-wait | status | booking-lags | reconcile | cleanup`，通过 `MYSQL_HOST/MYSQL_PORT` 可指向容器 MySQL（3307）。
-- `application-loadtest.yml` 位于 `src/main/resources/`，使用 `--spring.profiles.active=local,loadtest` 时随 classpath 生效（含 Hikari 连接池、关闭限流与行情刷新、开启 test-mode 等压测配置）。
+- `run-batch.ps1`：支持 `-SpringArgs`（追加 java 启动参数）、`-PoolLimit`（容量停止线的稳态连接池上限，默认 96）、`-Warmup`、`-Measure`、`-CapacitySteps`、`-KeepData`；记录稳态窗口字段（`steadyHikariActiveMax/steadyHikariPendingMax/steadyTotalCpuAvg/...`）。
+- `application-loadtest.yml` 位于 `src/main/resources/`，使用 `--spring.profiles.active=local,loadtest` 时随 classpath 生效：Hikari 96/24、Tomcat 500/48/accept-count 1000、关闭限流与行情刷新、开启 test-mode、记账微批与 A1/A2 开关（均为 R4 定标后的现行配置）。
 
 ## 文档导航
 
@@ -176,7 +185,8 @@ node loadtest/perf-data.cjs cleanup        # 清理压测数据（批次默认�
 | [round-perf2 优化压测对比](docs/rounds/round-perf2/06-优化压测对比报告.md) / [开发问题复盘](docs/rounds/round-perf2/07-开发问题复盘.md) | 终局对比、冻结线与第三轮输入 |
 | [round-perf3 开发规划](docs/rounds/round-perf3/01-开发规划.md) / [G1](docs/rounds/round-perf3/02-G1集成验收记录.md) / [G2](docs/rounds/round-perf3/03-G2集成验收记录.md) / [效果复核](docs/rounds/round-perf3/04-优化效果复核与后续决策.md) | round-perf3 里程碑规划与逐阶段验收 |
 | [round-perf3 G3 统一诊断](docs/rounds/round-perf3/05-G3统一诊断记录与后续决策.md) / [06-后续开发规划](docs/rounds/round-perf3/06-后续开发规划.md) | G3 A1+A2+B 效果与 H 批规划 |
-| [round-perf3 G4 定标](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md) / [G5 验收与终止决策](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md) / [09 压测体系重构](docs/rounds/round-perf3/09-压测体系重构与基准重建.md) | H 批收口：驱动等价性结论、G4 基准、H2 回退与停止服务端优化决策；2026-12-21 统一 k6 重构与新基准 |
+| [round-perf3 G4 定标](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md) / [G5 验收与终止决策](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md) / [09 压测体系重构](docs/rounds/round-perf3/09-压测体系重构与基准重建.md) / [10 R4 容量定标](docs/rounds/round-perf3/10-R4安静环境容量定标与基准重建.md) | H 批收口：驱动等价性结论、G4 基准、H2 回退与停止服务端优化决策；2026-12-21 统一 k6 重构、R4 连接池 96 定标与 1100 单/s 上限、基准重建（R3 存档 `baseline-R3.json`） |
+| [perf-test/](perf-test/README.md) | 性能测试文档：[测试计划](perf-test/01-测试计划.md) / [性能基准](perf-test/02-性能基准.md) / [测试参数与数据](perf-test/03-测试参数与数据.md) / [结果展示](perf-test/04-结果展示.md) / [baseline.json](perf-test/baseline.json) |
 | [系统操作与前端引入评估](docs/guides/01-系统操作与前端引入评估.md) | 手动全链路操作指南（curl/Knife4j）、交互限制与前端引入评估（前端已落地，见 `web/`） |
 | [高性能撮合演进](docs/appendix/01-高性能撮合演进.md) | 面试知识扩展，**不属于当前实现范围** |
 
@@ -184,12 +194,13 @@ node loadtest/perf-data.cjs cleanup        # 清理压测数据（批次默认�
 
 ```
 paper-trade/
-├── src/main/java/com/stocksim/   9 个业务模块（auth/user/account/position/order/match/mq/settlement/stock）+ common 底座 + 启动类（212 个 Java 源文件）
+├── src/main/java/com/stocksim/   9 个业务模块（auth/user/account/position/order/match/mq/settlement/stock）+ common 底座 + 启动类（213 个 Java 源文件）
 ├── src/test/java/                406 个用例（60 个测试类，其中 21 个门控集成用例默认跳过）
 ├── sql/                          18 张表 DDL + 演示种子
 ├── docker/                       RocketMQ 4.9.x compose 与 broker 配置
 ├── web/                          Vue 3 前端（Vite :5173，代理 /api → :8080）
 ├── loadtest/                     统一 k6 压测场景、批次编排、数据造数与对账脚本
+├── perf-test/                    性能测试计划、基准、参数与数据、结果展示（baseline.json）
 └── docs/                         设计基线 / 轮次档案 / 操作指南 / 附录
 ```
 
@@ -205,7 +216,7 @@ paper-trade/
 
 ## 开发轮次
 
-第一轮 单库基础业务 → 第二轮 Redis / RocketMQ 接入 → 性能专项 round-perf（striped 引擎，M6 未达标）→ 性能专项二轮 round-perf2（单机优化与基线冻结，默认切 striped）→ 性能专项三轮 round-perf3（批量锁/合并结算/记账微批与 G1–G5，G5 停止服务端优化）→ 第三轮 分库分表与主从 → 第四轮 完整清算、三方对账与指标验证。每轮是最终架构的子集，包结构、表名、状态机语义一次定准，后续只加中间件与路由。
+第一轮 单库基础业务 → 第二轮 Redis / RocketMQ 接入 → 性能专项 round-perf（striped 引擎，M6 未达标）→ 性能专项二轮 round-perf2（单机优化与基线冻结，默认切 striped）→ 性能专项三轮 round-perf3（批量锁/合并结算/记账微批与 G1–G5，G5 停止服务端优化）→ 测量体系统一与 R4 容量定标（原生 k6 开环，1100 单/s 上限）→ 第三轮 分库分表与主从 → 第四轮 完整清算、三方对账与指标验证。每轮是最终架构的子集，包结构、表名、状态机语义一次定准，后续只加中间件与路由。
 
 ## 技术栈
 
