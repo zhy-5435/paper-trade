@@ -1,10 +1,16 @@
+server:
+  tomcat:
+    accept-count: 1000
+    threads:
+      max: 500
+      min-spare: 48
+
 spring:
   datasource:
     hikari:
-      maximum-pool-size: 40
-      minimum-idle: 10
-  tomcat:
-    accept-count: 500
+      # R4 定标：64 连接在 1100 单/s 稳态出现等待；96 连接稳态活跃峰值 47、无等待
+      maximum-pool-size: 96
+      minimum-idle: 24
 
 stocksim:
   perf:

@@ -1,0 +1,65 @@
+{
+  "scenarios": {
+    "ACCEPT-SINGLE": {
+      "label": "R3A-ACC-SINGLE+R3B-ACC-SINGLE",
+      "commit": null,
+      "ordersPerSecond": 1000.05,
+      "dealTps": null,
+      "clientP99Ms": 24.0386,
+      "acceptPureP99Ms": 603.848704,
+      "bookingP99Ms": null,
+      "bookingSemantics": "full/legacy"
+    },
+    "ACCEPT-B1": {
+      "label": "R3A-ACC-B1+R3B-ACC-B1",
+      "commit": null,
+      "ordersPerSecond": 1400.025,
+      "dealTps": null,
+      "clientP99Ms": 147.898,
+      "acceptPureP99Ms": 972.947456,
+      "bookingP99Ms": null,
+      "bookingSemantics": "full/legacy"
+    },
+    "ACCEPT-B10": {
+      "label": "R3A-ACC-B10+R3B-ACC-B10",
+      "commit": null,
+      "ordersPerSecond": 1000.5,
+      "dealTps": null,
+      "clientP99Ms": 28.7696,
+      "acceptPureP99Ms": 0,
+      "bookingP99Ms": null,
+      "bookingSemantics": "full/legacy"
+    },
+    "HOT@108.323943438447": {
+      "label": "R3A-HOT+R3B-HOT",
+      "commit": null,
+      "ordersPerSecond": 216.63333333333333,
+      "dealTps": 107.86772132837564,
+      "clientP99Ms": 44.67968600000009,
+      "acceptPureP99Ms": 23.986176,
+      "bookingP99Ms": 6050,
+      "bookingSemantics": "full/legacy"
+    },
+    "MIXED@600": {
+      "label": "R3B-MIXED+R3C-MIXED",
+      "commit": null,
+      "ordersPerSecond": 600.075,
+      "dealTps": 299.7224517993636,
+      "clientP99Ms": 751.7781510000015,
+      "acceptPureP99Ms": 35.520512,
+      "bookingP99Ms": 24167,
+      "bookingSemantics": "full/legacy"
+    },
+    "CANCEL@600": {
+      "label": "R3B-CANCEL+R3D-CANCEL",
+      "commit": null,
+      "ordersPerSecond": 600.0416666666667,
+      "dealTps": 279.1616453298275,
+      "clientP99Ms": 900.3720719999999,
+      "acceptPureP99Ms": 60.686336,
+      "bookingP99Ms": 14987,
+      "bookingSemantics": "full/legacy"
+    }
+  },
+  "generatedAt": "2026-12-21T02:26:01.261Z"
+}

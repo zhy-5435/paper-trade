@@ -349,7 +349,7 @@ function reconcile() {
   // 买方/卖方 UNION ALL 聚合只扫描一次，写入临时表供成交量与超撮两项复用；
   // 全部查询限制在压测用户范围内，避免全表业务数据参与。
   const text = sql(`
-    CREATE TEMPORARY TABLE rp_record_qty (order_no VARCHAR(64) PRIMARY KEY, record_qty BIGINT NOT NULL) ENGINE=MEMORY
+    CREATE TEMPORARY TABLE rp_record_qty (order_no VARCHAR(64) PRIMARY KEY, record_qty BIGINT NOT NULL)
       SELECT order_no, SUM(deal_qty) record_qty FROM (
         SELECT buyer_order_no AS order_no, deal_qty FROM deal_record
           WHERE buyer_user_id BETWEEN ${userIdBase} AND ${userIdMax}

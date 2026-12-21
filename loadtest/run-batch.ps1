@@ -3,9 +3,11 @@ param(
     [string]$Prefix = ('B' + (Get-Date -Format 'MMddHHmm')),
     [int]$Measure = 0,
     [int]$Warmup = -1,
-    [int[]]$CapacitySteps = @(800,1200,1600,2400,3200,4800),
+    [int[]]$CapacitySteps = @(800,1000,1100,1200,1600),
     [string]$ScenarioKey = '',
     [double]$Rate = 0,
+    [string]$SpringArgs = '',
+    [int]$PoolLimit = 96,
     [switch]$KeepData
 )
 # 统一批次编排：一条命令跑完一组 k6 场景。
@@ -54,11 +56,13 @@ function Invoke-K6Round([string]$Label, [string]$ScenarioKey, [double]$Rate = 0)
     node loadtest/perf-data.cjs reset | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$Label reset 失败" }
     $appLog = Join-Path $perf "$Label-app.log"
-    $app = Start-Process java -ArgumentList @(
+    $javaArgs = @(
         "-Xlog:gc*:file=$(Join-Path $perf "$Label-gc.log")`:time,uptime",
         '-jar', 'target/paper-trade-0.0.1-SNAPSHOT.jar', '--spring.profiles.active=local,loadtest',
         "--stocksim.mq.topic=$topic", "--stocksim.mq.deal-consumer-group=$group"
-    ) -WorkingDirectory $root -RedirectStandardOutput $appLog -RedirectStandardError (Join-Path $perf "$Label-stderr.log") -PassThru -WindowStyle Hidden
+    )
+    if ($SpringArgs) { $javaArgs += @($SpringArgs -split '\s+' | Where-Object { $_ }) }
+    $app = Start-Process java -ArgumentList $javaArgs -WorkingDirectory $root -RedirectStandardOutput $appLog -RedirectStandardError (Join-Path $perf "$Label-stderr.log") -PassThru -WindowStyle Hidden
     $sampler = $null
     $k6Exit = -1; $finExit = -1
     try {
@@ -117,9 +121,31 @@ function Invoke-K6Round([string]$Label, [string]$ScenarioKey, [double]$Rate = 0)
             $values = @($rows | ForEach-Object { if ($_.$name -ne '') { [double]$_.$name } })
             if ($values) { $summary[$name] = [ordered]@{ avg = ($values | Measure-Object -Average).Average; max = ($values | Measure-Object -Maximum).Maximum } }
         }
+        # 稳态窗口（预热结束后 + 计量时长）内的连接池峰值：冷启动瞬态单独排除，停止线只用稳态值
+        $sumFile = Join-Path $perf "$Label-summary.json"
+        if (Test-Path $sumFile) {
+            $sj = Get-Content $sumFile -Raw | ConvertFrom-Json
+            if ($sj.startedAt -and $sj.warmupSeconds -ne $null -and $sj.measureSeconds) {
+                $startDto = if ($sj.startedAt -is [datetime]) { [datetimeoffset]$sj.startedAt } else { [datetimeoffset]::Parse([string]$sj.startedAt) }
+                $from = $startDto.AddSeconds([double]$sj.warmupSeconds)
+                $to = $from.AddSeconds([double]$sj.measureSeconds)
+                $steadyRows = @($rows | Where-Object { $t = [datetimeoffset]::Parse($_.time); $t -ge $from -and $t -le $to })
+                $sa = @($steadyRows | ForEach-Object { if ($_.hikariActive -ne '') { [double]$_.hikariActive } })
+                $sp = @($steadyRows | ForEach-Object { if ($_.hikariPending -ne '') { [double]$_.hikariPending } })
+                if ($sa) { $summary['steadyHikariActiveMax'] = ($sa | Measure-Object -Maximum).Maximum }
+                if ($sp) { $summary['steadyHikariPendingMax'] = ($sp | Measure-Object -Maximum).Maximum }
+                $st = @($steadyRows | ForEach-Object { if ($_.totalCpuPct -ne '') { [double]$_.totalCpuPct } })
+                $sapp = @($steadyRows | ForEach-Object { if ($_.appCpuPct -ne '') { [double]$_.appCpuPct } })
+                $sdb = @($steadyRows | ForEach-Object { if ($_.mysqldCpuPct -ne '') { [double]$_.mysqldCpuPct } })
+                if ($st) { $summary['steadyTotalCpuAvg'] = ($st | Measure-Object -Average).Average }
+                if ($sapp) { $summary['steadyAppCpuAvg'] = ($sapp | Measure-Object -Average).Average }
+                if ($sdb) { $summary['steadyMysqlCpuAvg'] = ($sdb | Measure-Object -Average).Average }
+                $summary['steadySamples'] = $steadyRows.Count
+            }
+        }
         $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $perf "$Label-resources-summary.json") -Encoding utf8
     }
-    @{ label = $Label; scenarioKey = $ScenarioKey; suite = $Suite; rate = $Rate; k6Exit = $k6Exit; finalizeExit = $finExit } |
+    @{ label = $Label; scenarioKey = $ScenarioKey; suite = $Suite; rate = $Rate; springArgs = $SpringArgs; poolLimit = $PoolLimit; k6Exit = $k6Exit; finalizeExit = $finExit } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $perf "$Label-round.json") -Encoding utf8
     $report = & node loadtest/report.cjs $Label 2>$null | Out-String
     if ($report) { Write-Host $report.TrimEnd() }
@@ -135,6 +161,9 @@ function Invoke-K6Round([string]$Label, [string]$ScenarioKey, [double]$Rate = 0)
         SteadyP99 = if ($s) { $s.steady.p99Ms } else { $null }
         HikariActiveMax = if ($rs) { $rs.hikariActive.max } else { $null }
         HikariPendingMax = if ($rs) { $rs.hikariPending.max } else { $null }
+        SteadyHikariActiveMax = if ($rs -and $rs.steadyHikariActiveMax -ne $null) { $rs.steadyHikariActiveMax } else { if ($rs) { $rs.hikariActive.max } else { $null } }
+        SteadyHikariPendingMax = if ($rs -and $rs.steadyHikariPendingMax -ne $null) { $rs.steadyHikariPendingMax } else { if ($rs) { $rs.hikariPending.max } else { $null } }
+        SteadyTotalCpuAvg = if ($rs) { $rs.steadyTotalCpuAvg } else { $null }
     }
 }
 
@@ -143,7 +172,7 @@ function Add-Round([string]$Label, [string]$ScenarioKey, [double]$Rate = 0) {
         $script:results += Invoke-K6Round $Label $ScenarioKey $Rate
     } catch {
         Write-Warning "$Label 执行异常：$_"
-        $script:results += [pscustomobject]@{ Label = $Label; ScenarioKey = $ScenarioKey; Rate = $Rate; Verdict = 'ERROR'; SteadyP99 = $null; HikariActiveMax = $null; HikariPendingMax = $null }
+        $script:results += [pscustomobject]@{ Label = $Label; ScenarioKey = $ScenarioKey; Rate = $Rate; Verdict = 'ERROR'; SteadyP99 = $null; HikariActiveMax = $null; HikariPendingMax = $null; SteadyHikariActiveMax = $null; SteadyHikariPendingMax = $null }
     }
 }
 
@@ -187,12 +216,16 @@ switch ($Suite) {
             Add-Round "$Prefix-C$level-$step" 'mixed' $step
             $r = $script:results[-1]
             if ($r.Verdict -ne 'PASS') { Write-Warning "C$level $step 判定 $($r.Verdict)，停止升压"; break }
-            if (($r.HikariPendingMax ?? 0) -gt 0 -or ($r.HikariActiveMax ?? 0) -ge 40) {
-                Write-Warning "C$level $step 连接池饱和（活跃峰值 $($r.HikariActiveMax)、等待峰值 $($r.HikariPendingMax)），保留本轮数据并停止升压"
+            if (($r.SteadyHikariPendingMax ?? 0) -gt 0 -or ($r.SteadyHikariActiveMax ?? 0) -ge $PoolLimit) {
+                Write-Warning "C$level $step 稳态连接池饱和（稳态活跃峰值 $($r.SteadyHikariActiveMax)、稳态等待峰值 $($r.SteadyHikariPendingMax)；池上限 $PoolLimit），保留本轮数据并停止升压"
                 break
             }
             if ($prevP99 -and $r.SteadyP99 -gt 2 * $prevP99) {
                 Write-Warning "C$level $step p99 $($r.SteadyP99)ms 较上一级 $prevP99ms 非线性恶化，停止升压"
+                break
+            }
+            if (($r.SteadyTotalCpuAvg ?? 0) -ge 98) {
+                Write-Warning "C$level $step 稳态整机 CPU $([math]::Round($r.SteadyTotalCpuAvg,1))% ≥ 98%，硬件饱和，保留本轮数据并停止升压"
                 break
             }
             $prevP99 = $r.SteadyP99
