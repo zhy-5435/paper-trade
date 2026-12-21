@@ -329,9 +329,18 @@ function status() {
 }
 
 function bookingLags() {
+  // 可选参数：ISO 时间戳，只统计该时刻之后产生的成交（计量窗口口径）；缺省为全量。
+  const since = process.argv[3];
+  let filter = '';
+  if (since) {
+    const d = new Date(since);
+    const pad = (n) => String(n).padStart(2, '0');
+    const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    filter = ` AND d.deal_time >= '${local}'`;
+  }
   const rows = sql(`SELECT t.side,TIMESTAMPDIFF(MICROSECOND,d.deal_time,t.update_time)/1000.0
     FROM deal_booking_task t JOIN deal_record d ON d.deal_no=t.deal_no
-    WHERE t.status=2 AND t.user_id BETWEEN ${userIdBase} AND ${userIdMax};`);
+    WHERE t.status=2 AND t.user_id BETWEEN ${userIdBase} AND ${userIdMax}${filter};`);
   console.log(rows);
 }
 

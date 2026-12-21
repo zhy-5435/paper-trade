@@ -1,44 +1,50 @@
-// 统一结果卡：把 lite / JMeter / k6 / 受理 / mock 的不同 summary 归一成同一套五层指标。
+// 统一结果卡 v2：按链路六段展示（压测端→受理→撮合→记账→撤单→资源+正确性）。
+// 兼容旧 lite/JMeter/k6-open/accept-bench summary（schema 1），新 k6 场景库为 schema 2。
 // 用法：
-//   node loadtest/report.cjs <标签>     # 打印结果卡并写 target/perf/<标签>-report.md
-//   node loadtest/report.cjs --all      # 汇总所有轮次台账，写 target/perf/ledger.md 并打印
+//   node loadtest/report.cjs <标签>            结果卡，写 target/perf/<标签>-report.md
+//   node loadtest/report.cjs --all             全量台账，写 target/perf/ledger.md
+//   node loadtest/report.cjs compare <标签>    与 perf-test/baseline.json 对比
+//   node loadtest/report.cjs baseline <标签…>  用指定轮次生成/更新 perf-test/baseline.json
 const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const perf = path.join(root, 'target', 'perf');
+const baselinePath = path.join(root, 'perf-test', 'baseline.json');
 const RECONCILE_KEYS = ['fund', 'position', 'order_daily', 'deal_authority', 'overfill'];
 
-const num = (v, d = 1) => {
-    if (v == null || v === '' || Number.isNaN(Number(v))) return '—';
-    return Number(v).toFixed(d);
-};
+const num = (v, d = 1) => (v == null || v === '' || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(d));
 const int = (v) => (v == null || Number.isNaN(Number(v)) ? '—' : Math.round(Number(v)).toLocaleString('en-US'));
-const readJson = (file) => {
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
-};
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 
 function findSummary(label) {
     for (const file of [path.join(perf, `${label}-summary.json`), path.join(perf, `${label}.json`)]) {
-        if (fs.existsSync(file)) return { file, data: readJson(file) };
+        if (fs.existsSync(file)) return readJson(file);
     }
     return null;
 }
 
+function resources(label) {
+    const rs = readJson(path.join(perf, `${label}-resources-summary.json`));
+    if (!rs) return null;
+    const cpu = (v) => (v == null || Number.isNaN(Number(v)) ? null : Math.max(0, Number(v)));
+    return {
+        app: cpu(rs.appCpuPct?.avg), mysql: cpu(rs.mysqldCpuPct?.avg), driver: cpu(rs.driverCpuPct?.avg),
+        hikariActiveMax: rs.hikariActive?.max, hikariPendingMax: rs.hikariPending?.max,
+    };
+}
+
 function judge(m) {
-    if (m.kind === 'accept') {
-        return m.acceptErrors === 0
-            ? { status: 'PASS', text: '✅ 通过' }
-            : { status: 'FAIL', text: `❌ 未通过（拒绝/错误 ${m.acceptErrors}）` };
-    }
     if (m.kind === 'mock') {
-        const ratio = m.target ? m.achieved / m.target : 1;
         if ((m.dropped ?? 0) > 0) return { status: 'INVALID', text: `⚠ 作废（dropped ${m.dropped}）` };
-        if (ratio < 0.95) return { status: 'INVALID', text: `⚠ 作废（到达率 ${num(ratio * 100)}%）` };
+        if (m.target && m.achieved < m.target * 0.95) return { status: 'INVALID', text: `⚠ 作废（到达率 ${num(m.achieved / m.target * 100)}%）` };
         if (m.errors > 0) return { status: 'INVALID', text: `⚠ 压测端失败（错误 ${m.errors}）` };
         return { status: 'PASS', text: '✅ 通过' };
     }
+    if (m.kind === 'accept-legacy') {
+        return m.errors === 0 ? { status: 'PASS', text: '✅ 通过' } : { status: 'FAIL', text: `❌ 未通过（拒绝/错误 ${m.errors}）` };
+    }
     if ((m.dropped ?? 0) > 0) return { status: 'INVALID', text: `⚠ 作废（压测端 dropped ${m.dropped}）` };
-    if (m.target && m.achieved != null && m.achieved < m.target * 0.95) {
+    if (m.open && m.target && m.achieved != null && m.achieved < m.target * 0.95) {
         return { status: 'INVALID', text: `⚠ 作废（到达率 ${num(m.achieved / m.target * 100)}%）` };
     }
     if (m.errors > 0) return { status: 'FAIL', text: `❌ 未通过（业务错误 ${m.errors}）` };
@@ -47,136 +53,182 @@ function judge(m) {
     return { status: 'PASS', text: '✅ 通过' };
 }
 
-function buildModel(label, summary) {
-    const rs = readJson(path.join(perf, `${label}-resources-summary.json`));
-    const cpu = (v) => (v == null || Number.isNaN(Number(v)) ? null : Math.max(0, Number(v)));
-    const res = rs ? {
-        app: cpu(rs.appCpuPct?.avg), mysql: cpu(rs.mysqldCpuPct?.avg), driver: cpu(rs.driverCpuPct?.avg),
-        hikariActiveMax: rs.hikariActive?.max, hikariPendingMax: rs.hikariPending?.max,
-    } : null;
+function baselineKey(m) {
+    if (m.scenario.startsWith('ACCEPT-')) return m.scenario;
+    if (m.scenario === 'HOT' || m.scenario === 'MIXED' || m.scenario === 'CANCEL') return `${m.scenario}@${Number(m.target)}`;
+    return null;
+}
 
-    if (summary.mode && summary.ordersPerSecond != null) {
-        const acceptErrors = (summary.errors ?? 0) + (summary.rejected ?? 0);
-        const modeName = summary.mode === 'single' ? 'SINGLE' : (summary.batchSize === 1 ? 'B1' : `B${summary.batchSize}`);
-        const accept = {
-            kind: 'accept', label, scenario: `受理 ${modeName}`, driver: 'accept-bench', duration: summary.elapsedSeconds,
-            achieved: summary.ordersPerSecond, unit: '订单/s', success: summary.accepted, acceptErrors,
-            concurrency: summary.concurrency, requests: summary.requests, latency: { p99: summary.requestP99Ms },
-            hints: [], acceptErrors: acceptErrors,
-        };
-        accept.verdict = judge(accept);
-        return accept;
+function buildModel(label, s) {
+    const res = resources(label);
+    const m = { label, res, hints: [], schema: s.schema || 1 };
+    if (s.schema === 2) {
+        const isMock = s.scenario === 'MOCK';
+        const isAccept = s.scenario.startsWith('ACCEPT-');
+        Object.assign(m, {
+            kind: isMock ? 'mock' : 'round', scenario: s.scenario, driver: 'k6', open: true,
+            duration: s.durationSeconds, warmup: s.warmupSeconds, measure: s.measureSeconds,
+            target: s.targetRate, achieved: s.achievedRate, unit: s.rateUnit,
+            ordersPerSecond: isAccept || s.scenario === 'MIXED' || s.scenario === 'CANCEL' ? s.ordersPerSecond : (isMock ? null : s.ordersPerSecond),
+            dealTps: isAccept || isMock ? null : s.dealTps ?? null,
+            success: s.orders.success, errors: s.orders.steadyFailed ?? s.orders.failed, retried: s.orders.retried, dropped: s.droppedIterations,
+            warmupErrors: s.orders.failed - (s.orders.steadyFailed ?? s.orders.failed),
+            client: s.steady ? { p50: s.steady.p50Ms, p95: s.steady.p95Ms, p99: s.steady.p99Ms, max: s.steady.maxMs } : {},
+            server: {
+                acceptPureP99: s.metricsAfter?.acceptPureP99Ms ?? null,
+                acceptAccountP99: s.metricsAfter?.acceptAccountP99Ms ?? null,
+                httpAvg: s.metricsAfter?.httpServerAvgMs ?? null,
+                loopP99: s.metricsAfter?.loopP99Ms ?? null,
+                factP99: s.metricsAfter?.factCommitP99Ms ?? null,
+            },
+            booking: s.bookingSteady ?? s.booking ?? null,
+            bookingFull: s.bookingSteady ? s.booking : null,
+            bookingSemantics: s.bookingSteady ? 'steady' : (s.booking ? 'full' : null),
+            cancel: s.cancel ?? null,
+            reconcileVals: RECONCILE_KEYS.map((k) => s.reconcile?.[k]),
+            pending: s.databaseAfter?.pending_tasks, failed: s.databaseAfter?.failed_tasks,
+            cancelResidual: s.databaseAfter?.cancel_residual,
+            hard: s.hardLinesPassed ?? null,
+            coverage: { match: !isAccept && !isMock, booking: !isAccept && !isMock, cancel: s.scenario === 'CANCEL' },
+        });
+    } else if (s.mode && s.ordersPerSecond != null) {
+        const modeName = s.mode === 'single' ? 'SINGLE' : (s.batchSize === 1 ? 'B1' : `B${s.batchSize}`);
+        Object.assign(m, {
+            kind: 'accept-legacy', scenario: `受理 ${modeName}`, driver: 'accept-bench', open: false,
+            duration: s.elapsedSeconds, target: null, achieved: s.ordersPerSecond, unit: '订单/s',
+            ordersPerSecond: s.ordersPerSecond, dealTps: null,
+            success: s.accepted, errors: (s.errors ?? 0) + (s.rejected ?? 0), dropped: null,
+            client: { p99: s.requestP99Ms }, server: {}, booking: null, cancel: null,
+            reconcileVals: [], pending: null, failed: null, cancelResidual: null, hard: null,
+            coverage: { match: false, booking: false, cancel: false },
+        });
+    } else {
+        const g = s.groups?.['创建订单'] || {};
+        const isMock = s.scenario === 'MOCK';
+        const driver = isMock ? 'k6（mock）' : (s.driver || (/JM/i.test(label) ? 'jmeter' : 'lite'));
+        const open = driver.startsWith('k6');
+        const paced = s.scenario === 'S2' && s.acceptance?.targetRate;
+        Object.assign(m, {
+            kind: isMock ? 'mock' : 'round', scenario: s.scenario ?? '—', driver, open: open || !!paced,
+            duration: s.durationSeconds, warmup: s.warmupSeconds ?? null, measure: null,
+            target: open ? s.targetRate ?? null : paced ? s.acceptance.targetRate : null,
+            achieved: paced ? s.dealTps ?? null : s.requestTps ?? null,
+            unit: paced ? '成交/s' : isMock ? '请求/s' : '单/s',
+            threads: s.threads,
+            ordersPerSecond: paced || isMock ? null : s.requestTps ?? null,
+            dealTps: isMock ? null : s.dealTps ?? null,
+            success: g.success ?? 0, errors: g.errors ?? 0, dropped: s.droppedIterations ?? null,
+            client: { p50: g.p50Ms, p95: g.p95Ms, p99: g.p99Ms, max: g.maxMs },
+            server: {
+                acceptPureP99: (s.metrics || s.metricsAfter)?.acceptPureP99Ms ?? null,
+                acceptAccountP99: (s.metrics || s.metricsAfter)?.acceptAccountP99Ms ?? null,
+                httpAvg: (s.metrics || s.metricsAfter)?.httpServerAvgMs ?? null,
+                loopP99: (s.metrics || s.metricsAfter)?.loopP99Ms ?? null,
+                factP99: (s.metrics || s.metricsAfter)?.factP99Ms ?? null,
+            },
+            booking: s.booking ?? null,
+            bookingFull: null,
+            bookingSemantics: s.booking ? 'legacy' : null,
+            cancel: null,
+            reconcileVals: RECONCILE_KEYS.map((k) => s.reconcile?.[k]),
+            pending: (s.drain?.status || s.databaseAfter || s.database)?.pending_tasks,
+            failed: (s.drain?.status || s.databaseAfter || s.database)?.failed_tasks,
+            cancelResidual: (s.drain?.status || s.databaseAfter || s.database)?.cancel_residual,
+            hard: s.hardLinesPassed ?? null,
+            coverage: { match: !isMock, booking: !isMock, cancel: s.scenario === 'S4' },
+        });
+        if (m.scenario === 'S4' && s.groups?.['撤销订单']) {
+            const c = s.groups['撤销订单'];
+            m.cancel = { ok: c.codes?.['0'] ?? null, rejected3007: c.codes?.['3007'] ?? null, busy4002: c.codes?.['4002'] ?? null, failed: c.errors, steady: { p99Ms: c.p99Ms } };
+        }
     }
-
-    const g = summary.groups?.['创建订单'] || {};
-    const isMock = summary.scenario === 'MOCK';
-    const driver = isMock ? 'k6（mock）' : (summary.driver || (/JM/i.test(label) ? 'jmeter' : 'lite'));
-    const open = driver.startsWith('k6');
-    let resolution = 'closed';
-    let target = null;
-    let achieved = summary.requestTps ?? null;
-    let unit = '单/s';
-    if (open) {
-        resolution = isMock ? 'mock' : 'open';
-        target = summary.targetRate ?? null;
-    } else if (summary.scenario === 'S2' && summary.acceptance?.targetRate) {
-        resolution = 'paced';
-        target = summary.acceptance.targetRate;
-        achieved = summary.dealTps ?? null;
-        unit = '成交/s';
+    m.reconcileKnown = m.reconcileVals.length > 0 && m.reconcileVals.every((v) => v != null);
+    if (res?.hikariPendingMax > 0) m.hints.push(`⚠ 连接池出现等待：Hikari 等待峰值 ${Math.round(res.hikariPendingMax)}（活跃峰值 ${Math.round(res.hikariActiveMax ?? 0)}）`);
+    if (res?.driver != null && res.driver >= 60) m.hints.push(`⚠ 压测端 CPU 均值 ${num(res.driver)}%，先排查驱动瓶颈`);
+    if ((m.dropped ?? 0) > 0) m.hints.push(`⚠ 压测端 dropped ${m.dropped}，本轮不能记为服务端容量`);
+    if (s.warmupDropped > 0) m.hints.push(`ℹ 预热期 dropped ${s.warmupDropped}（冷启动瞬态，单独观察，不计入判定）`);
+    if (m.warmupErrors > 0) m.hints.push(`ℹ 预热期业务/连接错误 ${m.warmupErrors}（冷启动瞬态，不计入判定）`);
+    if (m.retried > 0) m.hints.push(`ℹ 热点原地重试 ${m.retried} 次（复用 requestId，幂等）`);
+    if (m.bookingFull?.p99Ms != null && m.booking?.p99Ms != null && m.bookingFull.p99Ms > m.booking.p99Ms * 2) {
+        m.hints.push(`ℹ 全量 booking p99 ${num(m.bookingFull.p99Ms, 0)}ms（含冷启动积压；展示值为计量窗口口径）`);
     }
-
-    const m = summary.metrics || summary.metricsAfter || {};
-    const db = summary.drain?.status || summary.databaseAfter || {};
-    const rec = summary.reconcile || {};
-    const reconcileVals = RECONCILE_KEYS.map((k) => rec[k]);
-    const model = {
-        kind: isMock ? 'mock' : 'round',
-        label, scenario: summary.scenario ?? '—', driver, duration: summary.durationSeconds,
-        resolution, target, achieved, unit, threads: summary.threads,
-        dealTps: summary.dealTps ?? null,
-        success: g.success ?? 0, errors: g.errors ?? 0, dropped: summary.droppedIterations ?? null,
-        latency: { p50: g.p50Ms, p95: g.p95Ms, p99: g.p99Ms, max: g.maxMs },
-        server: {
-            acceptPureP99: m.acceptPureP99Ms ?? null,
-            acceptAccountP99: m.acceptAccountP99Ms ?? null,
-            httpAvg: m.httpServerAvgMs ?? null,
-            bookingP99: summary.booking?.p99Ms ?? summary.acceptance?.bookingP99Ms ?? null,
-        },
-        res,
-        reconcileVals, reconcileKnown: reconcileVals.every((v) => v != null),
-        pending: db.pending_tasks, failed: db.failed_tasks, cancel: db.cancel_residual,
-        hard: summary.hardLinesPassed ?? null,
-        hints: [],
-    };
-    if (res?.hikariPendingMax > 0) model.hints.push(`⚠ 连接池出现等待：Hikari 等待峰值 ${Math.round(res.hikariPendingMax)}（活跃峰值 ${Math.round(res.hikariActiveMax ?? 0)}）`);
-    if (res?.driver != null && res.driver >= 60) model.hints.push(`⚠ 压测端 CPU 均值 ${num(res.driver)}%，先排查驱动瓶颈`);
-    if ((model.dropped ?? 0) > 0) model.hints.push(`⚠ 压测端 dropped ${model.dropped}，本轮不能记为服务端容量`);
-    model.verdict = judge(model);
-    return model;
+    m.verdict = judge(m);
+    return m;
 }
 
 function renderCard(m) {
-    const lines = [`### ${m.label} · ${m.scenario} · ${m.driver} · ${num(m.duration)}s · ${m.verdict.text}`, '', '| 层 | 指标 |', '|---|---|'];
-    if (m.kind === 'accept') {
-        lines.push(`| ① 流量 | 实际 ${num(m.achieved)} 订单/s · 请求 ${int(m.requests)} · 并发 ${m.concurrency} |`);
-        lines.push(`| ② 客户端延迟 | 请求 p99 ${num(m.latency.p99)}ms |`);
-        lines.push(`| ⑤ 正确性 | 接受 ${int(m.success)} · 拒绝/错误 ${m.acceptErrors}（五项对账见批次末尾） |`);
+    const window = m.schema === 2 ? `预热 ${m.warmup}s + 计量 ${m.measure}s` : `${num(m.duration)}s`;
+    const lines = [`### ${m.label} · ${m.scenario} · ${m.driver} · ${window} · ${m.verdict.text}`, '', '| 链路段 | 指标 |', '|---|---|'];
+    if (m.kind === 'accept-legacy') {
+        lines.push(`| ① 压测端 | 闭环 ${m.threads ?? 64} 并发 · 实际 ${num(m.achieved)} 订单/s |`);
+        lines.push(`| ② 受理 | 接受 ${int(m.success)} · 拒绝/错误 ${m.errors} · 请求 p99 ${num(m.client.p99)}ms |`);
+        lines.push('| ③ 撮合 | 不适用（只受理不撮合） |');
+        lines.push('| ④ 记账 | 不适用 |');
+        lines.push('| ⑤ 撤单 | 本轮未覆盖 |');
+        lines.push('| ⑥ 资源+正确性 | 对账见批次末尾 |');
     } else {
-        let traffic;
-        if (m.resolution === 'open') {
-            traffic = `目标 ${num(m.target, 0)}/s → 实际 ${num(m.achieved)}/s（${num(m.target ? m.achieved / m.target * 100 : null)}%） · ${int(m.success)} 成功 / ${m.errors} 错误 · dropped ${m.dropped ?? 0}`;
-        } else if (m.resolution === 'paced') {
-            traffic = `定速目标 ${num(m.target)} 成交/s → 实际 ${num(m.achieved)} 成交/s · ${int(m.success)} 成功 / ${m.errors} 错误`;
-        } else if (m.resolution === 'mock') {
-            traffic = `目标 ${num(m.target, 0)}/s → 实际 ${num(m.achieved)}/s（${num(m.target ? m.achieved / m.target * 100 : null)}%） · 成功 ${int(m.success)} / 错误 ${m.errors} · dropped ${m.dropped ?? 0}`;
-        } else {
-            traffic = `闭环 ${m.threads ?? '—'} 线程 · 实际 ${num(m.achieved)} 单/s · ${int(m.success)} 成功 / ${m.errors} 错误`;
-        }
-        lines.push(`| ① 流量 | ${traffic} |`);
-        lines.push(`| ② 客户端延迟 | p50 ${num(m.latency.p50)}ms · p95 ${num(m.latency.p95)}ms · p99 ${num(m.latency.p99)}ms · max ${num(m.latency.max)}ms |`);
-        const s = [];
-        if (m.server.acceptPureP99 != null) s.push(`acceptPure p99 ${num(m.server.acceptPureP99)}ms`);
-        if (m.server.acceptAccountP99 != null) s.push(`账户锁 p99 ${num(m.server.acceptAccountP99)}ms`);
-        if (m.server.httpAvg != null) s.push(`/api/orders 均值 ${num(m.server.httpAvg)}ms`);
-        if (m.server.bookingP99 != null) s.push(`booking p99 ${num(m.server.bookingP99, 0)}ms`);
-        lines.push(`| ③ 服务端 | ${s.join(' · ') || '—'} |`);
-        if (m.res) lines.push(`| ④ 资源 | CPU 应用 ${num(m.res.app)}% / MySQL ${num(m.res.mysql)}% / 驱动 ${num(m.res.driver)}% · Hikari 活跃峰值 ${int(m.res.hikariActiveMax)} · 等待峰值 ${int(m.res.hikariPendingMax)} |`);
-        else lines.push('| ④ 资源 | —（无采样） |');
+        const ratio = m.target ? `（${num(m.achieved / m.target * 100)}%）` : '';
+        const traffic = m.target
+            ? `目标 ${num(m.target, m.target < 200 ? 2 : 0)} ${m.unit} → 实际 ${num(m.achieved, 2)} ${m.unit}${ratio}`
+            : `闭环 ${m.threads ?? '—'} 线程 → ${num(m.achieved)} ${m.unit}`;
+        lines.push(`| ① 压测端 | ${traffic} · dropped ${m.dropped ?? 0} · 驱动 CPU ${num(m.res?.driver)}% |`);
         if (m.kind === 'mock') {
-            lines.push('| ⑤ 正确性 | 驱动自检：无 dropped、无错误即通过 |');
+            lines.push(`| ② 受理 | 不适用（mock 自检） · 成功 ${int(m.success)} / 错误 ${m.errors} · p99 ${num(m.client.p99)}ms |`);
+            lines.push('| ③ 撮合 | 不适用 |', '| ④ 记账 | 不适用 |', '| ⑤ 撤单 | 不适用 |');
+            lines.push('| ⑥ 资源+正确性 | 驱动自检：无 dropped、无错误即通过 |');
         } else {
+            const accept = [`受理 ${num(m.ordersPerSecond)} 单/s`, `成功 ${int(m.success)} / 错误 ${m.errors}`];
+            if (m.server.acceptPureP99 != null) accept.push(`acceptPure p99 ${num(m.server.acceptPureP99)}ms`);
+            if (m.server.httpAvg != null) accept.push(`/api/orders 均值 ${num(m.server.httpAvg)}ms`);
+            accept.push(`客户端 p50 ${num(m.client.p50)} / p95 ${num(m.client.p95)} / p99 ${num(m.client.p99)} / max ${num(m.client.max)}ms`);
+            lines.push(`| ② 受理 | ${accept.join(' · ')} |`);
+            if (m.coverage.match) {
+                const match = [`成交 ${num(m.dealTps)} 笔/s`];
+                match.push(m.server.loopP99 != null ? `撮合 p99 ${num(m.server.loopP99)}ms` : '撮合 p99 未采集');
+                match.push(m.server.factP99 != null ? `事实提交 p99 ${num(m.server.factP99)}ms` : '事实提交 p99 未采集');
+                lines.push(`| ③ 撮合 | ${match.join(' · ')} |`);
+            } else lines.push('| ③ 撮合 | 不适用（只受理不撮合） |');
+            if (m.coverage.booking) {
+                const book = [];
+                book.push(m.booking?.p99Ms != null ? `booking p99 ${num(m.booking.p99Ms, 0)}ms（${m.bookingSemantics === 'steady' ? '计量窗口' : '全量'}）` : 'booking p99 未采集');
+                book.push(`排空后 pending ${int(m.pending)} / failed ${int(m.failed)}`);
+                lines.push(`| ④ 记账 | ${book.join(' · ')} |`);
+            } else lines.push('| ④ 记账 | 不适用 |');
+            if (m.cancel) {
+                lines.push(`| ⑤ 撤单 | 成功 ${int(m.cancel.ok)} / 已终态3007 ${int(m.cancel.rejected3007)} / 在途4002 ${int(m.cancel.busy4002)} / 异常 ${int(m.cancel.failed)} · 撤单 p99 ${num(m.cancel.steady?.p99Ms)}ms · 残留 ${int(m.cancelResidual)} |`);
+            } else lines.push('| ⑤ 撤单 | 本轮未覆盖 |');
             const rec = m.reconcileKnown ? m.reconcileVals.join('/') : '—';
-            lines.push(`| ⑤ 正确性 | 五项对账 ${rec} · pending ${int(m.pending)} / failed ${int(m.failed)} / 撤单残留 ${int(m.cancel)} · 硬线 ${m.hard === true ? '✅' : m.hard === false ? '❌' : '—'} |`);
+            const res = m.res
+                ? `CPU 应用 ${num(m.res.app)}% / MySQL ${num(m.res.mysql)}% · Hikari 活跃峰值 ${int(m.res.hikariActiveMax)} / 等待峰值 ${int(m.res.hikariPendingMax)}`
+                : '无采样';
+            lines.push(`| ⑥ 资源+正确性 | ${res} · 五项对账 ${rec} · 撤单残留 ${int(m.cancelResidual)} · 硬线 ${m.hard === true ? '✅' : m.hard === false ? '❌' : '—'} |`);
         }
     }
     if (m.hints.length) lines.push('', ...m.hints.map((h) => `> ${h}`));
     return lines.join('\n');
 }
 
-function renderRow(m) {
-    let traffic;
-    if (m.kind === 'accept') traffic = `${num(m.achieved)} 订单/s`;
-    else if (m.resolution === 'open') traffic = `${num(m.target, 0)}→${num(m.achieved)} 单/s`;
-    else if (m.resolution === 'paced') traffic = `${num(m.target)}→${num(m.achieved)} 成交/s`;
-    else if (m.resolution === 'mock') traffic = `${num(m.target, 0)}→${num(m.achieved)} 请求/s`;
-    else traffic = `闭环→${num(m.achieved)} 单/s`;
+const LEDGER_HEADER = '| 标签 | 场景 | 目标→实际 | 单/s | 成交/s | 客户端 p50/p99(ms) | acceptPure p99(ms) | booking p99(ms) | CPU 应用/MySQL/驱动(%) | 对账 | 判定 |\n|---|---|---|---:|---:|---|---:|---:|---|---|---|';
 
-    const successFail = m.kind === 'accept' ? `${int(m.success)}/${m.acceptErrors}` : `${int(m.success)}/${m.errors}`;
-    const deals = m.kind === 'accept' || m.kind === 'mock' ? null : m.dealTps;
-    const dealCell = deals == null ? '—' : num(deals);
-    const p50p99 = m.kind === 'accept' ? `—/${num(m.latency.p99)}` : `${num(m.latency.p50)}/${num(m.latency.p99)}`;
-    const serverP99 = m.server?.acceptPureP99 != null ? num(m.server.acceptPureP99) : '—';
+function renderRow(m) {
+    const traffic = m.target
+        ? `${num(m.target, m.target < 200 ? 2 : 0)}→${num(m.achieved, 1)} ${m.unit}`
+        : `闭环→${num(m.achieved)} ${m.unit}`;
+    const orders = m.kind === 'mock' ? '—' : num(m.ordersPerSecond);
+    const deals = m.dealTps == null ? '—' : num(m.dealTps);
+    const p50p99 = `${num(m.client.p50)}/${num(m.client.p99)}`;
+    const acceptP99 = m.server.acceptPureP99 != null ? num(m.server.acceptPureP99) : '—';
+    const bookingP99 = m.booking?.p99Ms != null ? num(m.booking.p99Ms, 0) : '—';
     const cpu = m.res ? `${num(m.res.app)}/${num(m.res.mysql)}/${num(m.res.driver)}` : '—';
-    const rec = m.kind === 'accept' || m.kind === 'mock' ? '—' : (m.reconcileKnown ? m.reconcileVals.join('/') : '—');
-    return `| ${m.label} | ${m.scenario} / ${m.driver} | ${traffic} | ${successFail} | ${dealCell} | ${p50p99} | ${serverP99} | ${cpu} | ${rec} | ${m.verdict.text} |`;
+    const rec = m.reconcileKnown ? m.reconcileVals.join('/') : '—';
+    return `| ${m.label} | ${m.scenario} | ${traffic} | ${orders} | ${deals} | ${p50p99} | ${acceptP99} | ${bookingP99} | ${cpu} | ${rec} | ${m.verdict.text} |`;
 }
 
 function listAllLabels() {
     const labels = new Set();
     for (const name of fs.readdirSync(perf)) {
         if (!name.endsWith('.json')) continue;
-        if (name.endsWith('-resources-summary.json') || name.endsWith('-round.json')) continue;
+        if (name.endsWith('-resources-summary.json') || name.endsWith('-round.json') || name.endsWith('-capacity.json')) continue;
         if (name.endsWith('-summary.json')) { labels.add(name.slice(0, -'-summary.json'.length)); continue; }
         const data = readJson(path.join(perf, name));
         if (data && data.mode && data.ordersPerSecond != null && data.label) labels.add(data.label);
@@ -185,28 +237,83 @@ function listAllLabels() {
 }
 
 function loadModel(label) {
-    const found = findSummary(label);
-    if (!found || !found.data) return null;
-    return buildModel(label, found.data);
+    const s = findSummary(label);
+    return s ? buildModel(label, s) : null;
 }
 
-const arg = process.argv[2];
-if (!arg) {
-    console.error('usage: node loadtest/report.cjs <标签> | --all');
+function compareRows(m, b) {
+    const rows = [];
+    const add = (name, base, cur, fmt, bad) => {
+        if (base == null || cur == null) { rows.push(`| ${name} | ${fmt(base)} | ${fmt(cur)} | — | 缺数据 |`); return; }
+        const delta = base === 0 ? null : (cur - base) / base * 100;
+        const flag = bad == null ? 'ℹ 参考' : bad(base, cur) ? '❌ 超线' : '✅';
+        rows.push(`| ${name} | ${fmt(base)} | ${fmt(cur)} | ${delta == null ? '—' : (delta >= 0 ? '+' : '') + delta.toFixed(1) + '%'} | ${flag} |`);
+    };
+    const throughputKey = m.scenario === 'HOT' ? 'dealTps' : 'ordersPerSecond';
+    const throughputCur = m.scenario === 'HOT' ? m.dealTps : m.ordersPerSecond;
+    add(`吞吐（${m.scenario === 'HOT' ? '成交/s' : '单/s'}）`, b[throughputKey], throughputCur, (v) => num(v), (base, cur) => cur < base * 0.85);
+    add('客户端 p99(ms)', b.clientP99Ms, m.client.p99, (v) => num(v), (base, cur) => cur > base * 1.5);
+    // acceptPure/booking 为服务端累计/异步口径，受冷启动影响大，只作参考不设回归门。
+    add('acceptPure p99(ms)', b.acceptPureP99Ms, m.server.acceptPureP99, (v) => num(v), null);
+    if (m.coverage.booking) add('booking p99(ms)', b.bookingP99Ms, m.booking?.p99Ms, (v) => num(v, 0), null);
+    return rows;
+}
+
+const [command, ...args] = process.argv.slice(2);
+if (!command) {
+    console.error('usage: node loadtest/report.cjs <标签> | --all | compare <标签> | baseline <标签…>');
     process.exit(1);
 }
 
-if (arg === '--all') {
-    const labels = listAllLabels();
-    const rows = labels.map(loadModel).filter(Boolean);
-    const header = '| 标签 | 场景/驱动 | 目标→实际 | 成功/失败 | 成交/s | 客户端 p50/p99(ms) | acceptPure p99(ms) | 应用/MySQL/驱动 CPU(%) | 对账 | 判定 |\n|---|---|---|---:|---:|---|---:|---|---|---|';
-    const md = [`# 测试轮次台账（自动生成）`, '', header, ...rows.map(renderRow), ''].join('\n');
+if (command === '--all') {
+    const rows = listAllLabels().map(loadModel).filter(Boolean).map(renderRow);
+    const md = ['# 测试轮次台账（自动生成）', '', LEDGER_HEADER, ...rows, ''].join('\n');
     fs.writeFileSync(path.join(perf, 'ledger.md'), md);
     console.log(md);
+} else if (command === 'compare') {
+    const label = args[0];
+    const m = loadModel(label);
+    if (!m) { console.error(`未找到 ${label} 的 summary`); process.exit(1); }
+    const baseline = readJson(baselinePath);
+    const key = baselineKey(m);
+    const b = key && baseline?.scenarios?.[key];
+    if (!b) { console.error(`基准中没有 ${key ?? m.scenario}（${baselinePath}）`); process.exit(1); }
+    const lines = [`### ${label} vs 基准 ${b.label}（${key}）`, '', '| 指标 | 基准 | 本轮 | 偏差 | 判定（吞吐-15%/客户端p99×1.5） |', '|---|---:|---:|---:|---|', ...compareRows(m, b)];
+    const md = lines.join('\n') + '\n';
+    fs.writeFileSync(path.join(perf, `${label}-compare.md`), md);
+    process.stdout.write(md);
+} else if (command === 'baseline') {
+    if (!args.length) { console.error('baseline 需要至少一个标签'); process.exit(1); }
+    const baseline = readJson(baselinePath) || { scenarios: {} };
+    const groups = new Map();
+    for (const label of args) {
+        const m = loadModel(label);
+        if (!m) { console.error(`未找到 ${label}`); process.exit(1); }
+        if (m.verdict.status !== 'PASS') { console.error(`${label} 判定为 ${m.verdict.text}，不能作基准`); process.exit(1); }
+        const key = baselineKey(m);
+        if (!key) { console.error(`${label}（${m.scenario}）不支持作为基准`); process.exit(1); }
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(m);
+    }
+    const avg = (vals) => { const v = vals.filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+    const max = (vals) => { const v = vals.filter((x) => x != null); return v.length ? Math.max(...v) : null; };
+    for (const [key, ms] of groups) {
+        baseline.scenarios[key] = {
+            label: ms.map((m) => m.label).join('+'), commit: null,
+            ordersPerSecond: avg(ms.map((m) => m.ordersPerSecond)), dealTps: avg(ms.map((m) => m.dealTps)),
+            clientP99Ms: max(ms.map((m) => m.client.p99)),
+            acceptPureP99Ms: max(ms.map((m) => m.server.acceptPureP99)),
+            bookingP99Ms: max(ms.map((m) => m.booking?.p99Ms)),
+            bookingSemantics: ms.every((m) => m.bookingSemantics === 'steady') ? 'steady' : 'full/legacy',
+        };
+        console.log(`baseline ${key} <- ${ms.map((m) => m.label).join('+')}`);
+    }
+    baseline.generatedAt = new Date().toISOString();
+    fs.writeFileSync(baselinePath, JSON.stringify(baseline, null, 2) + '\n');
 } else {
-    const model = loadModel(arg);
-    if (!model) { console.error(`未找到 ${arg} 的 summary`); process.exit(1); }
-    const md = [renderCard(model), '', renderRow(model), ''].join('\n');
-    fs.writeFileSync(path.join(perf, `${arg}-report.md`), md);
+    const m = loadModel(command);
+    if (!m) { console.error(`未找到 ${command} 的 summary`); process.exit(1); }
+    const md = [renderCard(m), '', LEDGER_HEADER, renderRow(m), ''].join('\n');
+    fs.writeFileSync(path.join(perf, `${command}-report.md`), md);
     process.stdout.write(md);
 }

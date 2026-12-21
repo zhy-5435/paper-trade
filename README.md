@@ -130,39 +130,28 @@ MySQL 8 权威存储 + JVM 内存撮合 + Redis 缓存/锁/限流 + RocketMQ 异
 
 ## 性能压测
 
-脚本位于 `loadtest/`，依赖 Node.js 18+、`mysql` 客户端与 JMeter 5.6.3（默认读 `target/tools/apache-jmeter-5.6.3`，可用 `JMETER_HOME` 覆盖）。
+统一使用原生 k6（`target/tools/k6-v1.4.0-windows-amd64/k6.exe`）+ Node.js 18+ + `mysql` 客户端。旧 lite/JMeter/accept-bench 驱动已于 2026-12-21 等价性验证通过后删除（见 [round-perf3/09](docs/rounds/round-perf3/09-压测体系重构与基准重建.md)）。脚本位于 `loadtest/`，计划/基准/参数/结果说明见 `perf-test/`。
 
 ```powershell
-# 1) 造压测数据：200 用户 / 8 只股票（含 3 只临时股票）
-node loadtest/perf-data.cjs setup
-node loadtest/perf-data.cjs tokens
+# 一条命令跑完一批（自动造数 3000 账户、逐轮独立应用实例与 topic、收尾对账、批次汇总+基准对比）
+pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite regression -Prefix R4   # 回归：受理×3 + 热点 + 混合
+pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite full -Prefix R4F        # 发布前全量：回归 + 撤单
+pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite capacity -Prefix R4C    # 容量阶梯（800→4800，触停止线自动停）
+pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite smoke -Prefix SMK       # 冒烟（脚本/硬线验证）
+pwsh -NoProfile -File loadtest/run-mock.ps1 -Rate 2000 -Duration 30 -Label MOCK  # 驱动裸能力自检
 
-# 2) 以压测 profile 启动应用：关闭限流、冻结行情刷新、开启 test-mode
-java -jar target/paper-trade-0.0.1-SNAPSHOT.jar --spring.profiles.active=local,loadtest
-
-# 3) 跑场景（S1 受理 / S2 持续成交 / S3 容量 / S4 混合；每轮 RUN_LABEL/MQ_TOPIC/MQ_CONSUMER_GROUP 必须唯一且包含 RUN_LABEL）
-$env:RUN_LABEL='S1'; $env:ARRIVAL_RATE=1100
-$env:MQ_TOPIC='STOCKSIM_DEAL_S1'; $env:MQ_CONSUMER_GROUP='stocksim-deal-S1'
-node loadtest/run-scenario.cjs S1 64 60
-$env:RUN_LABEL='S3'; $env:MEASURE_CAPACITY='1'
-$env:MQ_TOPIC='STOCKSIM_DEAL_S3'; $env:MQ_CONSUMER_GROUP='stocksim-deal-S3'
-node loadtest/run-scenario.cjs S3 200 60
-$env:RUN_LABEL='S2'; $env:ARRIVAL_RATE=196.6; $env:S2_TARGET_DEAL_RATE=98.30
-$env:MQ_TOPIC='STOCKSIM_DEAL_S2'; $env:MQ_CONSUMER_GROUP='stocksim-deal-S2'
-node loadtest/run-scenario.cjs S2 20 60
-# 轻量闭环驱动对照（可选）：S2/S3 与 JMeter 同口径；lite-equivalence 校验偏差硬门槛
-node loadtest/run-scenario-lite.cjs S3 200 60
-node loadtest/lite-equivalence.cjs <jmeterLabel> <liteLabel> [jmeterS2Label liteS2Label]
-
-# 4) 对账与清理
-node loadtest/perf-data.cjs reconcile
-node loadtest/perf-data.cjs cleanup
+# 单场景与结果工具
+pwsh -NoProfile -File loadtest/run-batch.ps1 -Suite single -ScenarioKey mixed -Rate 600 -Prefix X
+node loadtest/report.cjs <标签>            # 六段链路结果卡
+node loadtest/report.cjs compare <标签>    # 与 perf-test/baseline.json 对比
+node loadtest/report.cjs baseline <标签…>  # 重建基准（同键多标签聚合）
+node loadtest/perf-data.cjs cleanup        # 清理压测数据（批次默认自动执行，-KeepData 可保留）
 ```
 
-- `perf-data.cjs`：`setup | reset | tokens | probe | probe-start | probe-wait | status | booking-lags | reconcile | cleanup`，通过 `MYSQL_HOST/MYSQL_PORT` 可指向容器 MySQL（3307）；未执行过 `setup` 时 `cleanup` 会跳过缺失的快照文件。
-- `run-scenario.cjs`：生成 JMX、执行 JMeter、汇总 JTL、等待记账收敛、做对账并落 `target/perf/<label>-summary.json`；失败也保留摘要。
-- `run-scenario-lite.cjs`：轻量 Node 闭环驱动（S2/S3），产物字段与 JMeter 驱动同构；`lite-equivalence.cjs` 按窗口成交速率偏差 ≤5%、下单 p99 偏差 ≤20% 给出等价性判定。
-- `generate-jmx.cjs`：场景参数化（线程数、到达率、时长、用户 CSV）。摘要与 JMX/JTL 均为一次性证据，不提交仓库。
+- `k6-scenarios.js`：统一场景库（accept-single/accept-b1/accept-b10/hot/mixed/cancel），全部 constant-arrival-rate 真开环，预热/计量同池切窗。
+- `finalize.cjs`：排空等待 → 服务端链路计时 → 五项对账 → 硬线判定。
+- `report.cjs`：六段结果卡（压测端→受理→撮合→记账→撤单→资源+正确性）、固定台账、compare/baseline；兼容已归档的旧 schema 1 摘要。
+- `perf-data.cjs`：`setup | reset | tokens | probe | probe-start | probe-wait | status | booking-lags | reconcile | cleanup`，通过 `MYSQL_HOST/MYSQL_PORT` 可指向容器 MySQL（3307）。
 - `application-loadtest.yml` 位于 `src/main/resources/`，使用 `--spring.profiles.active=local,loadtest` 时随 classpath 生效（含 Hikari 连接池、关闭限流与行情刷新、开启 test-mode 等压测配置）。
 
 ## 文档导航
@@ -187,7 +176,7 @@ node loadtest/perf-data.cjs cleanup
 | [round-perf2 优化压测对比](docs/rounds/round-perf2/06-优化压测对比报告.md) / [开发问题复盘](docs/rounds/round-perf2/07-开发问题复盘.md) | 终局对比、冻结线与第三轮输入 |
 | [round-perf3 开发规划](docs/rounds/round-perf3/01-开发规划.md) / [G1](docs/rounds/round-perf3/02-G1集成验收记录.md) / [G2](docs/rounds/round-perf3/03-G2集成验收记录.md) / [效果复核](docs/rounds/round-perf3/04-优化效果复核与后续决策.md) | round-perf3 里程碑规划与逐阶段验收 |
 | [round-perf3 G3 统一诊断](docs/rounds/round-perf3/05-G3统一诊断记录与后续决策.md) / [06-后续开发规划](docs/rounds/round-perf3/06-后续开发规划.md) | G3 A1+A2+B 效果与 H 批规划 |
-| [round-perf3 G4 定标](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md) / [G5 验收与终止决策](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md) | H 批收口：驱动等价性结论、G4 基准、H2 回退与停止服务端优化决策 |
+| [round-perf3 G4 定标](docs/rounds/round-perf3/07-G4定标与驱动等价性结论.md) / [G5 验收与终止决策](docs/rounds/round-perf3/08-G5受理组批验收与优化终止决策.md) / [09 压测体系重构](docs/rounds/round-perf3/09-压测体系重构与基准重建.md) | H 批收口：驱动等价性结论、G4 基准、H2 回退与停止服务端优化决策；2026-12-21 统一 k6 重构与新基准 |
 | [系统操作与前端引入评估](docs/guides/01-系统操作与前端引入评估.md) | 手动全链路操作指南（curl/Knife4j）、交互限制与前端引入评估（前端已落地，见 `web/`） |
 | [高性能撮合演进](docs/appendix/01-高性能撮合演进.md) | 面试知识扩展，**不属于当前实现范围** |
 
@@ -200,7 +189,7 @@ paper-trade/
 ├── sql/                          18 张表 DDL + 演示种子
 ├── docker/                       RocketMQ 4.9.x compose 与 broker 配置
 ├── web/                          Vue 3 前端（Vite :5173，代理 /api → :8080）
-├── loadtest/                     JMeter/lite 压测驱动、数据造数与对账脚本
+├── loadtest/                     统一 k6 压测场景、批次编排、数据造数与对账脚本
 └── docs/                         设计基线 / 轮次档案 / 操作指南 / 附录
 ```
 
@@ -211,8 +200,7 @@ paper-trade/
 - `sql/seed.sql`：演示种子（5 只股票 + 行情初始化 + 管理员/测试用户 + user02 初始持仓与流水，`INSERT IGNORE` 可重复执行）
 - `docker/rocketmq-compose.yml`：RocketMQ 4.9.x namesrv + broker（brokerIP1=127.0.0.1、broker 堆 512m、autoCreateTopicEnable）
 - `loadtest/perf-data.cjs`：压测数据造数/重置/令牌/探针/对账/清理
-- `loadtest/run-scenario.cjs` / `generate-jmx.cjs`：S1–S4 场景执行与 JMX 生成
-- `loadtest/run-scenario-lite.cjs` / `lite-equivalence.cjs`：轻量 Node 闭环驱动与等价性对照校验
+- `loadtest/k6-scenarios.js` / `run-batch.ps1` / `finalize.cjs` / `report.cjs`：统一 k6 场景库、批次编排、收尾对账与链路结果卡
 - `web/`：Vue 3 前端工程（`npm run dev` / `npm run build`）
 
 ## 开发轮次
@@ -223,5 +211,5 @@ paper-trade/
 
 - **已用**：JDK 21 · Spring Boot 3.2.11 · MyBatis-Plus 3.5.7 · MySQL 8.0（实测 8.0.41）· Redis 5.0+（实测 5.0.14，缓存/布隆/分布式锁/限流）· Redisson 3.25.0 · RocketMQ 4.9.5（rocketmq-spring-boot-starter 2.3.1 / client 5.3.0）· JJWT 0.12.6 · Knife4j 4.4.0 · spring-security-crypto（仅 BCrypt）· Spring Boot Actuator（指标/SLO）
 - **前端**：Vue 3.5 · TypeScript 5.6 · Vite 6 · Element Plus 2.9 · Pinia 2.3 · Vue Router 4.5 · Axios
-- **测试/压测**：JUnit 5 / Spring Boot Test · JMeter 5.6.3（本地外部工具，不入 `pom.xml`）· Node.js 压测脚本
+- **测试/压测**：JUnit 5 / Spring Boot Test · 原生 k6 v1.4.0（本地外部工具，不入 `pom.xml`）· Node.js 造数/对账/报告脚本
 - **后续轮次规划（尚未引入）**：ShardingSphere-JDBC 5.5.x（分库分表与读写分离）
